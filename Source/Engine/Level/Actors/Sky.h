@@ -94,6 +94,13 @@ protected:
     void OnTransformChanged() override;
 };
 
+/// <summary>Procedural noise pattern used to shape planetary volumetric clouds.</summary>
+API_ENUM() enum class PlanetCloudNoiseType
+{
+    Value,
+    Perlin,
+};
+
 /// <summary>
 /// Raymarched clouds in a spherical layer around a planet. An active planet sky supplies the center, radius, and sun.
 /// Clouds are composited against opaque scene depth and are not included in sky captures or cloud shadows.
@@ -134,6 +141,22 @@ public:
     /// <summary>Size of cloud formations in world units.</summary>
     API_FIELD(Attributes="EditorOrder(60), DefaultValue(800000.0f), Limit(1), EditorDisplay(\"Clouds\")")
     float CloudScale = 800000.0f;
+
+    /// <summary>Noise pattern used for cloud shape.</summary>
+    API_FIELD(Attributes="EditorOrder(65), EditorDisplay(\"Clouds\")")
+    PlanetCloudNoiseType NoiseType = PlanetCloudNoiseType::Value;
+
+    /// <summary>Direction clouds drift across the planet. A zero vector disables wind motion.</summary>
+    API_FIELD(Attributes="EditorOrder(66), EditorDisplay(\"Clouds\")")
+    Vector3 CloudWindDirection = Vector3::Forward;
+
+    /// <summary>Cloud drift speed in world units per second. Zero pauses cloud animation.</summary>
+    API_FIELD(Attributes="EditorOrder(67), Limit(0), EditorDisplay(\"Clouds\")")
+    float CloudAnimationSpeed = 1000.0f;
+
+    /// <summary>How strongly the noise samples move independently, causing cloud formations to evolve instead of only drifting.</summary>
+    API_FIELD(Attributes="EditorOrder(68), Limit(0, 1, 0.01f), EditorDisplay(\"Clouds\")")
+    float CloudEvolution = 0.5f;
 
     /// <summary>Cloud tint.</summary>
     API_FIELD(Attributes="EditorOrder(70), DefaultValue(typeof(Color), \"1,1,1,1\"), EditorDisplay(\"Clouds\")")

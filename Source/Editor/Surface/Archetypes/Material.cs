@@ -19,10 +19,12 @@ namespace FlaxEditor.Surface.Archetypes
         private static string[] GetQuadSphereLayerNames()
         {
             var terrainLayers = LayersAndTagsSettings.GetCurrentTerrainLayers();
-            var names = new string[5];
+            var names = new string[8];
             for (int i = 0; i < 4; i++)
                 names[i] = i < terrainLayers.Length ? terrainLayers[i] : $"Layer {i}";
             names[4] = "Beach";
+            for (int i = 5; i < names.Length; i++)
+                names[i] = i - 1 < terrainLayers.Length ? terrainLayers[i - 1] : $"Layer {i}";
             return names;
         }
 
@@ -1272,7 +1274,7 @@ namespace FlaxEditor.Surface.Archetypes
             {
                 TypeID = 54,
                 Title = "Quad Sphere Layer Weight",
-                Description = "Generated quad-sphere biome or beach weight. Uses vertex color channels; connect to a surface material.",
+                Description = "Generated quad-sphere biome or beach weight. Uses UV channels 1-4; connect to a surface material.",
                 Flags = NodeFlags.MaterialGraph,
                 Size = new Float2(220, 30),
                 DefaultValues = new object[] { 0 },

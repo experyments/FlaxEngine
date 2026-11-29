@@ -212,6 +212,9 @@ struct ModelInput
 #if MATERIAL_TEXCOORDS > 3
     float2 TexCoord3 : TEXCOORD3;
 #endif
+#if MATERIAL_TEXCOORDS > 4
+    float2 TexCoord4 : TEXCOORD4;
+#endif
     float2 LightmapUV : LIGHTMAP;
     float4 Normal : NORMAL;
     float4 Tangent : TANGENT;
@@ -245,6 +248,9 @@ struct ModelInput_Skinned
 #endif
 #if MATERIAL_TEXCOORDS > 3
     float2 TexCoord3 : TEXCOORD3;
+#endif
+#if MATERIAL_TEXCOORDS > 4
+    float2 TexCoord4 : TEXCOORD4;
 #endif
     float4 Normal : NORMAL;
     float4 Tangent : TANGENT;

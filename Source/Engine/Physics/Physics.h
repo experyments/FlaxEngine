@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Engine/Core/Math/Quaternion.h"
+#include "Engine/Core/Types/Span.h"
 #include "Types.h"
 
 /// <summary>
@@ -100,6 +101,18 @@ public:
     API_FUNCTION() static void FlushRequests();
 
 public:
+    /// <summary>
+    /// Executes native raycasts against the default scene. See PhysicsScene::RayCastBatch for the contract.
+    /// </summary>
+    /// <returns>True if processed; false if the default scene is unavailable or the batch cannot run.</returns>
+    static bool RayCastBatch(Span<const PhysicsBatchRayCast> queries, Span<PhysicsBatchQueryResult> results);
+
+    /// <summary>
+    /// Executes native sphere sweeps against the default scene. See PhysicsScene::SphereCastBatch for the contract.
+    /// </summary>
+    /// <returns>True if processed; false if the default scene is unavailable or the batch cannot run.</returns>
+    static bool SphereCastBatch(Span<const PhysicsBatchSphereCast> queries, Span<PhysicsBatchQueryResult> results);
+
     /// <summary>
     /// Performs a line between two points in the scene.
     /// </summary>

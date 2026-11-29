@@ -7,12 +7,14 @@
 #include "PhysicsSettings.h"
 #include "PhysicsStatistics.h"
 #include "Colliders/Collider.h"
+#include "Engine/Core/Log.h"
 #include "Engine/Engine/Time.h"
 #include "Engine/Engine/EngineService.h"
 #include "Engine/Profiler/ProfilerCPU.h"
 #include "Engine/Profiler/ProfilerMemory.h"
 #include "Engine/Serialization/Serialization.h"
 #include "Engine/Threading/Threading.h"
+#include <cmath>
 
 PhysicsScene* Physics::DefaultScene = nullptr;
 Array<PhysicsScene*> Physics::Scenes;
@@ -261,6 +263,26 @@ void Physics::FlushRequests()
     for (PhysicsScene* scene : Scenes)
         PhysicsBackend::FlushRequests(scene->GetPhysicsScene());
     PhysicsBackend::FlushRequests();
+}
+
+bool Physics::RayCastBatch(Span<const PhysicsBatchRayCast> queries, Span<PhysicsBatchQueryResult> results)
+{
+    if (!DefaultScene)
+    {
+        LOG(Error, "Cannot execute raycast batch without a default physics scene.");
+        return false;
+    }
+    return DefaultScene->RayCastBatch(queries, results);
+}
+
+bool Physics::SphereCastBatch(Span<const PhysicsBatchSphereCast> queries, Span<PhysicsBatchQueryResult> results)
+{
+    if (!DefaultScene)
+    {
+        LOG(Error, "Cannot execute sphere cast batch without a default physics scene.");
+        return false;
+    }
+    return DefaultScene->SphereCastBatch(queries, results);
 }
 
 bool Physics::LineCast(const Vector3& start, const Vector3& end, uint32 layerMask, bool hitTriggers)
@@ -535,6 +557,76 @@ void PhysicsScene::CollectResults()
     ASSERT(IsInMainThread());
     PhysicsBackend::EndSimulateScene(_scene);
     _isDuringSimulation = false;
+}
+
+namespace
+{
+    template<typename T>
+    bool ValidateBatch(const PhysicsScene& scene, Span<const T> queries, Span<PhysicsBatchQueryResult> results)
+    {
+        if (!IsInMainThread())
+        {
+            LOG(Error, "Physics batch queries must execute on the main thread.");
+            return false;
+        }
+        if (!scene.GetPhysicsScene() || scene.IsDuringSimulation())
+        {
+            LOG(Error, "Physics batch queries require an initialized scene outside simulation.");
+            return false;
+        }
+        if (queries.Length() < 0 || results.Length() != queries.Length() ||
+            (queries.Length() > 0 && (!queries.Get() || !results.Get())))
+        {
+            LOG(Error, "Physics batch query input and output spans must be valid and have equal lengths.");
+            return false;
+        }
+        return true;
+    }
+
+    bool IsValidBatchCast(const Vector3& position, const Vector3& sceneOrigin, const Vector3& direction, float distance)
+    {
+        const Vector3 localPosition = position - sceneOrigin;
+        return !position.IsNanOrInfinity() && !localPosition.IsNanOrInfinity() &&
+            std::abs(localPosition.X) <= MAX_float && std::abs(localPosition.Y) <= MAX_float && std::abs(localPosition.Z) <= MAX_float &&
+            direction.IsNormalized() && std::isfinite(distance) && distance > 0.0f;
+    }
+}
+
+bool PhysicsScene::RayCastBatch(Span<const PhysicsBatchRayCast> queries, Span<PhysicsBatchQueryResult> results)
+{
+    if (!ValidateBatch(*this, queries, results))
+        return false;
+
+    for (int32 i = 0; i < queries.Length(); i++)
+    {
+        const auto& query = queries[i];
+        auto& result = results[i];
+        result = PhysicsBatchQueryResult();
+        if (!IsValidBatchCast(query.Origin, _origin, query.Direction, query.MaxDistance))
+            continue;
+        result.Status = PhysicsBackend::RayCast(_scene, query.Origin, query.Direction, result.Hit, query.MaxDistance, query.LayerMask, query.HitTriggers)
+            ? PhysicsBatchQueryStatus::Hit : PhysicsBatchQueryStatus::Miss;
+    }
+    return true;
+}
+
+bool PhysicsScene::SphereCastBatch(Span<const PhysicsBatchSphereCast> queries, Span<PhysicsBatchQueryResult> results)
+{
+    if (!ValidateBatch(*this, queries, results))
+        return false;
+
+    for (int32 i = 0; i < queries.Length(); i++)
+    {
+        const auto& query = queries[i];
+        auto& result = results[i];
+        result = PhysicsBatchQueryResult();
+        if (!IsValidBatchCast(query.Center, _origin, query.Direction, query.MaxDistance) ||
+            !std::isfinite(query.Radius) || query.Radius <= 0.0f)
+            continue;
+        result.Status = PhysicsBackend::SphereCast(_scene, query.Center, query.Radius, query.Direction, result.Hit, query.MaxDistance, query.LayerMask, query.HitTriggers)
+            ? PhysicsBatchQueryStatus::Hit : PhysicsBatchQueryStatus::Miss;
+    }
+    return true;
 }
 
 bool PhysicsScene::LineCast(const Vector3& start, const Vector3& end, uint32 layerMask, bool hitTriggers)

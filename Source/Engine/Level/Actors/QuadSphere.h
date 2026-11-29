@@ -3,6 +3,8 @@
 #include "Engine/Content/Assets/MaterialBase.h"
 #include "Engine/Content/Assets/Model.h"
 #include "Engine/Content/JsonAsset.h"
+#include "Engine/Core/Math/Color.h"
+#include "Engine/Core/Types/String.h"
 #include "Engine/Level/Prefabs/Prefab.h"
 #include "Engine/Scripting/ScriptingObjectReference.h"
 
@@ -17,15 +19,18 @@ API_ENUM() enum class QuadSphereBrushMode
     RemoveFoliage,
 };
 
-/// <summary>Biome layer applied by a quad-sphere brush.</summary>
+/// <summary>Material layer applied by a quad-sphere brush. Beach paints layer 0; painting layers 4-7 requires more than four material layers. Older layer 0 overrides must be reassigned.</summary>
 API_ENUM() enum class QuadSphereBrushBiome
 {
     None,
-    Layer0,
-    Layer1,
-    Layer2,
-    Layer3,
-    Beach,
+    Beach = 5,
+    Layer1 = 2,
+    Layer2 = 3,
+    Layer3 = 4,
+    Layer4 = 6,
+    Layer5,
+    Layer6,
+    Layer7,
 };
 
 /// <summary>Shape of a quad-sphere terrain brush.</summary>
@@ -35,12 +40,77 @@ API_ENUM() enum class QuadSphereBrushShape
     Square,
 };
 
-/// <summary>Noise settings for one quad-sphere biome layer.</summary>
+/// <summary>Noise used for biome-specific terrain displacement.</summary>
+API_ENUM() enum class QuadSphereTerrainNoiseType
+{
+    Value,
+    Perlin,
+    RidgedPerlin,
+    WarpedPerlin,
+    Billow,
+    Cellular,
+    TerracedPerlin,
+    HybridMountains,
+};
+
+/// <summary>Additional terrain displacement blended by the procedural biome weights.</summary>
+API_STRUCT() struct FLAXENGINE_API QuadSphereBiomeTerrainNoise : ISerializable
+{
+    API_AUTO_SERIALIZATION();
+    DECLARE_SCRIPTING_TYPE_MINIMAL(QuadSphereBiomeTerrainNoise);
+
+    /// <summary>Noise shape. The combined octave output is normalized to the range [-1, 1].</summary>
+    API_FIELD() QuadSphereTerrainNoiseType Type = QuadSphereTerrainNoiseType::Value;
+    /// <summary>Maximum absolute displacement in local units before biome blending. Negative values invert the noise; zero disables this layer.</summary>
+    API_FIELD() float Height = 0.0f;
+    /// <summary>Initial noise frequency on the unit sphere.</summary>
+    API_FIELD(Attributes="Limit(0, 4096)") float Frequency = 4.0f;
+    /// <summary>Number of octaves; frequency doubles and amplitude halves for each octave.</summary>
+    API_FIELD(Attributes="Limit(1, 8)") int32 Octaves = 3;
+    /// <summary>Offset added to the planet's terrain noise seed.</summary>
+    API_FIELD() int32 SeedOffset = 0;
+    /// <summary>Also warp Ridged Perlin or Hybrid Mountains. Warped Perlin always uses the warp controls.</summary>
+    API_FIELD() bool WarpRidges = false;
+    /// <summary>Warp frequency on the unit sphere.</summary>
+    API_FIELD(Attributes="Limit(0, 4096)") float WarpFrequency = 2.0f;
+    /// <summary>Warp displacement of noise coordinates as a fraction of the sphere radius. Zero disables warping.</summary>
+    API_FIELD(Attributes="Limit(0, 1, 0.01f)") float WarpStrength = 0.1f;
+    /// <summary>Terraced Perlin: number of elevation steps across the noise range.</summary>
+    API_FIELD(Attributes="Limit(2, 32)") int32 TerraceSteps = 6;
+    /// <summary>Terraced Perlin: fraction of each step used for a smooth transition. Zero creates hard steps.</summary>
+    API_FIELD(Attributes="Limit(0, 1, 0.01f)") float TerraceSmoothing = 0.25f;
+    /// <summary>Hybrid mountains: approximate coverage of the broad mountain mask, not a guaranteed area percentage.</summary>
+    API_FIELD(Attributes="Limit(0, 1, 0.01f)") float MountainCoverage = 0.5f;
+    /// <summary>Hybrid mountains: amount of fine ridged detail within mountain regions.</summary>
+    API_FIELD(Attributes="Limit(0, 1, 0.01f)") float MountainDetail = 0.7f;
+
+    QuadSphereBiomeTerrainNoise() = default;
+    explicit QuadSphereBiomeTerrainNoise(int32 seedOffset)
+        : SeedOffset(seedOffset)
+    {
+    }
+};
+
+/// <summary>Noise shape used to distribute procedural biome layers.</summary>
+API_ENUM() enum class QuadSphereBiomeNoiseType
+{
+    Value,
+    Perlin,
+    RidgedPerlin,
+    WarpedPerlin,
+    Billow,
+    Cellular,
+};
+
+/// <summary>Distribution settings for one quad-sphere biome layer.</summary>
 API_STRUCT() struct FLAXENGINE_API QuadSphereBiomeLayer : ISerializable
 {
     API_AUTO_SERIALIZATION();
     DECLARE_SCRIPTING_TYPE_MINIMAL(QuadSphereBiomeLayer);
 
+
+    /// <summary>Noise shape used for biome distribution, independent of the biome's terrain displacement noise. Rebuild terrain after changing.</summary>
+    API_FIELD() QuadSphereBiomeNoiseType NoiseType = QuadSphereBiomeNoiseType::Value;
     /// <summary>Noise frequency on the unit sphere.</summary>
     API_FIELD(Attributes="Limit(0, 4096)") float NoiseFrequency = 0.0f;
     /// <summary>Number of noise octaves.</summary>
@@ -49,6 +119,18 @@ API_STRUCT() struct FLAXENGINE_API QuadSphereBiomeLayer : ISerializable
     API_FIELD() int32 SeedOffset = 0;
     /// <summary>Scales this layer's noise score relative to other layers.</summary>
     API_FIELD(Attributes="Limit(0, 16)") float NoiseContrast = 0.0f;
+    /// <summary>Warped Perlin: warp frequency on the unit sphere.</summary>
+    API_FIELD(Attributes="Limit(0, 4096)") float NoiseWarpFrequency = 2.0f;
+    /// <summary>Warped Perlin: displacement of noise coordinates as a fraction of the sphere radius. Zero disables warping.</summary>
+    API_FIELD(Attributes="Limit(0, 1, 0.01f)") float NoiseWarpStrength = 0.1f;
+    /// <summary>Relative procedural distribution preference, not an area percentage: 1 is unchanged, values below 1 make the layer rarer, and 0 disables it procedurally. Biome brushes can still override it. Rebuild terrain after changing.</summary>
+    API_FIELD(Attributes="Limit(0, 100, 0.01f)") float Weight = 1.0f;
+    /// <summary>Minimum preferred temperature, from 0 at the poles to 1 at the equator. Rebuild terrain after changing.</summary>
+    API_FIELD(Attributes="Limit(0, 1, 0.01f)") float MinTemperature = 0.0f;
+    /// <summary>Maximum preferred temperature, from 0 at the poles to 1 at the equator.</summary>
+    API_FIELD(Attributes="Limit(0, 1, 0.01f)") float MaxTemperature = 1.0f;
+    /// <summary>Temperature distance outside the preferred range over which the biome's selection preference fades to zero. Zero gives a hard boundary; the planet's biome blend width controls the resulting material blend. If no enabled biome is eligible, the closest range is used.</summary>
+    API_FIELD(Attributes="Limit(0, 1, 0.01f)") float TemperatureFalloff = 0.0f;
 
     QuadSphereBiomeLayer() = default;
     explicit QuadSphereBiomeLayer(int32 seedOffset)
@@ -88,12 +170,15 @@ API_ENUM() enum class QuadSphereFoliageNoiseType
 API_ENUM(Attributes="Flags") enum class QuadSpherePrefabBiomes
 {
     None = 0,
-    Layer0 = 1,
     Layer1 = 2,
     Layer2 = 4,
     Layer3 = 8,
     Beach = 16,
-    All = 31,
+    Layer4 = 32,
+    Layer5 = 64,
+    Layer6 = 128,
+    Layer7 = 256,
+    All = 510,
 };
 DECLARE_ENUM_OPERATORS(QuadSpherePrefabBiomes);
 
@@ -103,9 +188,15 @@ API_STRUCT() struct FLAXENGINE_API QuadSpherePrefabConfig : ISerializable
     API_AUTO_SERIALIZATION();
     DECLARE_SCRIPTING_TYPE_MINIMAL(QuadSpherePrefabConfig);
 
+    /// <summary>Descriptive name; required and unique among single-instance entries on the same planet.</summary>
+    API_FIELD() String Name;
+    /// <summary>Place one instance on the planet in play mode, independently of camera streaming. Density and spawn distance do not apply; the other placement filters still apply. Rebuilding replaces it, and external destruction does not trigger a respawn until rebuild.</summary>
+    API_FIELD() bool SingleInstance = false;
+    /// <summary>Maximum deterministic placement attempts for a single instance. Failure is reported if no attempt succeeds, even if an eligible location exists outside the sampled candidates.</summary>
+    API_FIELD(Attributes="Limit(1, 1000000)") int32 SingleInstanceMaxAttempts = 16384;
     /// <summary>Prefab to instantiate.</summary>
     API_FIELD() AssetReference<Prefab> Prefab;
-    /// <summary>Eligible material and beach layers.</summary>
+    /// <summary>Eligible material and beach layers. The former biome layer 0 has been replaced by Beach; review older entry masks.</summary>
     API_FIELD() QuadSpherePrefabBiomes Biomes = QuadSpherePrefabBiomes::All;
     /// <summary>Prefab placement density, using the reference implementation's radius / 2,000,000 scale.</summary>
     API_FIELD(Attributes="Limit(0, 1000000)") float Density = 1.0f;
@@ -117,6 +208,7 @@ API_STRUCT() struct FLAXENGINE_API QuadSpherePrefabConfig : ISerializable
     API_FIELD(Attributes="Limit(1, 8)") int32 NoiseOctaves = 3;
     /// <summary>Offset added to the planet seed for placement noise.</summary>
     API_FIELD() int32 SeedOffset = 0;
+
     /// <summary>Strength of noise modulation; zero disables it.</summary>
     API_FIELD(Attributes="Limit(0, 1, 0.01f)") float NoiseStrength = 0.0f;
     /// <summary>Minimum distance from the planet center; zero disables the limit.</summary>
@@ -139,6 +231,17 @@ API_STRUCT() struct FLAXENGINE_API QuadSpherePrefabConfig : ISerializable
     API_FIELD(Attributes="Limit(0)") double SpawnDistance = 10000.0;
 };
 
+/// <summary>Named world transform of a successfully placed single-instance prefab.</summary>
+API_STRUCT() struct FLAXENGINE_API QuadSphereSinglePrefabTransform
+{
+    DECLARE_SCRIPTING_TYPE_MINIMAL(QuadSphereSinglePrefabTransform);
+
+    /// <summary>Unique entry name.</summary>
+    API_FIELD() String Name;
+    /// <summary>Current world transform, or the last recorded transform if the instance was destroyed.</summary>
+    API_FIELD() Transform WorldTransform = Transform::Identity;
+};
+
 /// <summary>Deterministic instanced foliage placement settings.</summary>
 API_STRUCT() struct FLAXENGINE_API QuadSphereFoliageConfig : ISerializable
 {
@@ -151,7 +254,7 @@ API_STRUCT() struct FLAXENGINE_API QuadSphereFoliageConfig : ISerializable
     API_FIELD() QuadSphereFoliageShadows Shadows = QuadSphereFoliageShadows::Legacy;
     /// <summary>Align instances to the ground normal instead of radial up.</summary>
     API_FIELD() bool AlignToGroundNormal = false;
-    /// <summary>Eligible material and beach layers.</summary>
+    /// <summary>Eligible material and beach layers. The former biome layer 0 has been replaced by Beach; review older entry masks.</summary>
     API_FIELD() QuadSpherePrefabBiomes Biomes = QuadSpherePrefabBiomes::All;
     /// <summary>Placement attempts per million square local units.</summary>
     API_FIELD(Attributes="Limit(0, 1000000)") float Density = 1.0f;
@@ -262,7 +365,7 @@ public:
     API_FIELD(Attributes="EditorOrder(320), EditorDisplay(\"LOD\")") float LodDistance = 2.0f;
     /// <summary>Interval in seconds between terrain LOD updates.</summary>
     API_FIELD(Attributes="EditorOrder(330), EditorDisplay(\"LOD\")") float LodUpdateInterval = 0.5f;
-    /// <summary>Maximum concurrent geometry jobs; zero selects a worker count automatically.</summary>
+    /// <summary>Maximum concurrent batches for terrain geometry, foliage placement, streamed prefab placement and single-prefab searches, each separately; zero selects a worker count automatically.</summary>
     API_FIELD(Attributes="EditorOrder(800), EditorDisplay(\"Generation\"), Limit(0, 32)") int32 GenerationWorkers = 0;
     /// <summary>Approximate main-thread patch installation budget in milliseconds.</summary>
     API_FIELD(Attributes="EditorOrder(810), EditorDisplay(\"Generation\")") float PatchInstallBudgetMs = 3.0f;
@@ -274,36 +377,76 @@ public:
     API_FIELD(Attributes="EditorOrder(220), EditorDisplay(\"Chunks\")") float SkirtDepth = 100.0f;
     /// <summary>Initial amplitude of terrain noise in local units.</summary>
     API_FIELD(Attributes="EditorOrder(400), EditorDisplay(\"Terrain Shape\")") float NoiseHeight = 1000.0f;
+    /// <summary>Additive offset applied to the generated terrain height in local units; does not affect biome distribution.</summary>
+    API_FIELD(Attributes="EditorOrder(405), EditorDisplay(\"Terrain Shape\")") float NoiseHeightOffset = 0.0f;
     /// <summary>Initial frequency of terrain noise.</summary>
     API_FIELD(Attributes="EditorOrder(410), EditorDisplay(\"Terrain Shape\")") float NoiseFrequency = 4.0f;
     /// <summary>Number of terrain noise octaves.</summary>
     API_FIELD(Attributes="EditorOrder(420), EditorDisplay(\"Terrain Shape\")") int32 NoiseOctaves = 4;
     /// <summary>Seed used to generate terrain noise.</summary>
     API_FIELD(Attributes="EditorOrder(430), EditorDisplay(\"Terrain Shape\")") int32 NoiseSeed = 12345;
-    /// <summary>Number of generated biome layers stored in patch vertex colors.</summary>
-    API_FIELD(Attributes="EditorOrder(500), EditorDisplay(\"Biomes\"), Limit(1, 4)") int32 BiomeLayerCount = 4;
-    /// <summary>Noise settings for the first material layer.</summary>
-    API_FIELD(Attributes="EditorOrder(520), EditorDisplay(\"Biomes\")") QuadSphereBiomeLayer BiomeLayer0 = QuadSphereBiomeLayer(0);
-    /// <summary>Noise settings for the second material layer.</summary>
-    API_FIELD(Attributes="EditorOrder(530), EditorDisplay(\"Biomes\")") QuadSphereBiomeLayer BiomeLayer1 = QuadSphereBiomeLayer(104729);
-    /// <summary>Noise settings for the third material layer.</summary>
-    API_FIELD(Attributes="EditorOrder(540), EditorDisplay(\"Biomes\")") QuadSphereBiomeLayer BiomeLayer2 = QuadSphereBiomeLayer(209458);
-    /// <summary>Noise settings for the fourth material layer.</summary>
-    API_FIELD(Attributes="EditorOrder(550), EditorDisplay(\"Biomes\")") QuadSphereBiomeLayer BiomeLayer3 = QuadSphereBiomeLayer(314187);
+    /// <summary>Number of material layers including beach as layer 0 (minimum 2). UV1-UV4 XY store layer weights 0-7 in pairs; UV0 remains the texture coordinate channel. Weights sum to one; beach is stored explicitly. Rebuild and update the material after changing.</summary>
+    API_FIELD(Attributes="EditorOrder(500), EditorDisplay(\"Biomes\"), Limit(2, 8)") int32 BiomeLayerCount = 4;
     /// <summary>Width of the transition between competing biome layers.</summary>
     API_FIELD(Attributes="EditorOrder(510), EditorDisplay(\"Biomes\"), Limit(0, 1, 0.01f)") float BiomeBlendWidth = 0.5f;
+    /// <summary>Optional descriptive name for this biome. Does not affect generation or material layer indices.</summary>
+    API_FIELD(Attributes = "EditorOrder(529), EditorDisplay(\"Biome 1\")") String Biome1Name;
+    /// <summary>Noise settings for material layer 1.</summary>
+    API_FIELD(Attributes="EditorOrder(530), EditorDisplay(\"Biome 1\", \"Biome Settings\")") QuadSphereBiomeLayer BiomeLayer1 = QuadSphereBiomeLayer(104729);
+    /// <summary>Extra terrain noise for biome layer 1. Biome brushes and beaches do not affect displacement weights; rebuild after changes.</summary>
+    API_FIELD(Attributes="EditorOrder(531), EditorDisplay(\"Biome 1\", \"Terrain Settings\")") QuadSphereBiomeTerrainNoise TerrainLayer1 = QuadSphereBiomeTerrainNoise(104729);
+    /// <summary>Optional descriptive name for this biome. Does not affect generation or material layer indices.</summary>
+    API_FIELD(Attributes = "EditorOrder(539), EditorDisplay(\"Biome 2\")") String Biome2Name;
+    /// <summary>Noise settings for material layer 2.</summary>
+    API_FIELD(Attributes="EditorOrder(540), EditorDisplay(\"Biome 2\", \"Biome Settings\")") QuadSphereBiomeLayer BiomeLayer2 = QuadSphereBiomeLayer(209458);
+    /// <summary>Extra terrain noise for biome layer 2.</summary>
+    API_FIELD(Attributes="EditorOrder(541), EditorDisplay(\"Biome 2\", \"Terrain Settings\")") QuadSphereBiomeTerrainNoise TerrainLayer2 = QuadSphereBiomeTerrainNoise(209458);
+    /// <summary>Optional descriptive name for this biome. Does not affect generation or material layer indices.</summary>
+    API_FIELD(Attributes = "EditorOrder(549), EditorDisplay(\"Biome 3\")") String Biome3Name;
+    /// <summary>Noise settings for material layer 3.</summary>
+    API_FIELD(Attributes="EditorOrder(550), EditorDisplay(\"Biome 3\", \"Biome Settings\")") QuadSphereBiomeLayer BiomeLayer3 = QuadSphereBiomeLayer(314187);
+    /// <summary>Extra terrain noise for biome layer 3.</summary>
+    API_FIELD(Attributes="EditorOrder(551), EditorDisplay(\"Biome 3\", \"Terrain Settings\")") QuadSphereBiomeTerrainNoise TerrainLayer3 = QuadSphereBiomeTerrainNoise(314187);
+    /// <summary>Optional descriptive name for this biome. Does not affect generation or material layer indices.</summary>
+    API_FIELD(Attributes = "EditorOrder(559), EditorDisplay(\"Biome 4\")") String Biome4Name;
+    /// <summary>Noise settings for material layer 4.</summary>
+    API_FIELD(Attributes="EditorOrder(560), EditorDisplay(\"Biome 4\", \"Biome Settings\")") QuadSphereBiomeLayer BiomeLayer4 = QuadSphereBiomeLayer(418916);
+    /// <summary>Extra terrain noise for biome layer 4.</summary>
+    API_FIELD(Attributes="EditorOrder(561), EditorDisplay(\"Biome 4\", \"Terrain Settings\")") QuadSphereBiomeTerrainNoise TerrainLayer4 = QuadSphereBiomeTerrainNoise(418916);
+    /// <summary>Optional descriptive name for this biome. Does not affect generation or material layer indices.</summary>
+    API_FIELD(Attributes = "EditorOrder(569), EditorDisplay(\"Biome 5\")") String Biome5Name;
+    /// <summary>Noise settings for material layer 5.</summary>
+    API_FIELD(Attributes="EditorOrder(570), EditorDisplay(\"Biome 5\", \"Biome Settings\")") QuadSphereBiomeLayer BiomeLayer5 = QuadSphereBiomeLayer(523645);
+    /// <summary>Extra terrain noise for biome layer 5.</summary>
+    API_FIELD(Attributes="EditorOrder(571), EditorDisplay(\"Biome 5\", \"Terrain Settings\")") QuadSphereBiomeTerrainNoise TerrainLayer5 = QuadSphereBiomeTerrainNoise(523645);
+    /// <summary>Optional descriptive name for this biome. Does not affect generation or material layer indices.</summary>
+    API_FIELD(Attributes = "EditorOrder(579), EditorDisplay(\"Biome 6\")") String Biome6Name;
+    /// <summary>Noise settings for material layer 6.</summary>
+    API_FIELD(Attributes="EditorOrder(580), EditorDisplay(\"Biome 6\", \"Biome Settings\")") QuadSphereBiomeLayer BiomeLayer6 = QuadSphereBiomeLayer(628374);
+    /// <summary>Extra terrain noise for biome layer 6.</summary>
+    API_FIELD(Attributes="EditorOrder(581), EditorDisplay(\"Biome 6\", \"Terrain Settings\")") QuadSphereBiomeTerrainNoise TerrainLayer6 = QuadSphereBiomeTerrainNoise(628374);
+    /// <summary>Optional descriptive name for this biome. Does not affect generation or material layer indices.</summary>
+    API_FIELD(Attributes = "EditorOrder(589), EditorDisplay(\"Biome 7\")") String Biome7Name;
+    /// <summary>Noise settings for material layer 7.</summary>
+    API_FIELD(Attributes="EditorOrder(590), EditorDisplay(\"Biome 7\", \"Biome Settings\")") QuadSphereBiomeLayer BiomeLayer7 = QuadSphereBiomeLayer(733103);
+    /// <summary>Extra terrain noise for biome layer 7.</summary>
+    API_FIELD(Attributes="EditorOrder(591), EditorDisplay(\"Biome 7\", \"Terrain Settings\")") QuadSphereBiomeTerrainNoise TerrainLayer7 = QuadSphereBiomeTerrainNoise(733103);
     /// <summary>Water surface radius measured from the planet center in local units.</summary>
     API_FIELD(Attributes="EditorOrder(600), EditorDisplay(\"Water and Beach\")") double WaterHeight = 100000.0;
     /// <summary>Radial half-width of the beach band around the water surface.</summary>
     API_FIELD(Attributes="EditorOrder(610), EditorDisplay(\"Water and Beach\")") double BeachWidth = 0.0;
     /// <summary>Strength of terrain flattening toward the water surface within the beach band.</summary>
     API_FIELD(Attributes="EditorOrder(620), EditorDisplay(\"Water and Beach\"), Limit(0, 1, 0.01f)") float BeachSmoothing = 0.5f;
-    /// <summary>Reusable prefab entry JSON assets, sampled on base terrain. Rebuild after editing assets or this list.</summary>
+    /// <summary>Reusable prefab entry JSON assets, sampled on base terrain. Stable placement requires each asset to appear only once. Rebuild after editing assets or this list.</summary>
     API_FIELD(Attributes="EditorOrder(900), EditorDisplay(\"Prefabs\"), AssetReference(\"FlaxEngine.QuadSpherePrefabAsset\")") Array<AssetReference<JsonAsset>> PrefabAssets;
-    /// <summary>Maximum prefab placement attempts processed per update.</summary>
+    /// <summary>Use the entry asset ID instead of its list index for prefab placement randomness. Enabling this changes existing placements and save identities but makes them independent of entry ordering. With this disabled, entry reordering also changes save identities. Rebuild after changing.</summary>
+    API_FIELD(Attributes="EditorOrder(901), EditorDisplay(\"Prefabs\")") bool StablePrefabPlacement = false;
+    /// <summary>Persistent identity of this planet for prefab saves. Empty uses the actor ID; set this explicitly for dynamically created planets and keep it unique per planet. Rebuild after changing.</summary>
+    API_FIELD(Attributes="EditorOrder(902), EditorDisplay(\"Prefabs\")") Guid PrefabSavePlanetId = Guid::Empty;
+    /// <summary>Save identity version. Increment and rebuild when changing generation settings in ways that make old prefab save data incompatible. The terrain seed and base chunk count are already part of the identity.</summary>
+    API_FIELD(Attributes="EditorOrder(903), EditorDisplay(\"Prefabs\"), Limit(0)") int32 PrefabSaveVersion = 0;
+    /// <summary>Maximum prefab placement attempts scheduled per update for streamed entries and, separately, for single-instance searches. Placement runs on workers; spawning remains on the main thread. Pending earlier eligible chunks or single-instance searches can delay later ones.</summary>
     API_FIELD(Attributes="EditorOrder(910), EditorDisplay(\"Prefabs\"), Limit(1, 100000)") int32 PrefabAttemptsPerUpdate = 128;
-    /// <summary>Whether to report prefab placement and cleanup diagnostics.</summary>
-    API_FIELD(Attributes="EditorOrder(920), EditorDisplay(\"Prefabs\"), NoSerialize") bool PrefabDiagnostics = true;
     /// <summary>Reusable foliage entry JSON assets placed on committed terrain. Rebuild after editing assets or this list.</summary>
     API_FIELD(Attributes="EditorOrder(1000), EditorDisplay(\"Foliage\"), AssetReference(\"FlaxEngine.QuadSphereFoliageAsset\")") Array<AssetReference<JsonAsset>> FoliageAssets;
     /// <summary>Show streamed foliage around the scene viewport outside play mode.</summary>
@@ -314,11 +457,11 @@ public:
     API_FIELD(Attributes="HideInEditor") double FoliageSpawnDistance = 0.0;
     /// <summary>Number of foliage cells per cube-face side.</summary>
     API_FIELD(Attributes="EditorOrder(1030), EditorDisplay(\"Foliage\"), Limit(1, 1024)") int32 FoliageCellsPerFace = 1024;
-    /// <summary>Maximum simultaneously streamed foliage entry/cell pairs.</summary>
+    /// <summary>Maximum simultaneously streamed foliage entry/cell pairs. Entries with no possible biome match do not consume this limit.</summary>
     API_FIELD(Attributes="EditorOrder(1040), EditorDisplay(\"Foliage\"), Limit(1, 4096)") int32 MaxFoliageCells = 512;
-    /// <summary>Maximum deterministic foliage placement attempts per update.</summary>
+    /// <summary>Maximum foliage placement attempts scheduled per update and maximum instances installed per update. Placement runs on workers; installation and cluster updates run on the main thread.</summary>
     API_FIELD(Attributes="EditorOrder(1050), EditorDisplay(\"Foliage\"), Limit(1, 100000)") int32 FoliageAttemptsPerUpdate = 1024;
-    /// <summary>Minimum seconds between intermediate cluster rebuilds for a dense cell. Zero publishes every installation batch; the first and final batches are always published immediately.</summary>
+    /// <summary>Minimum seconds between intermediate cluster rebuilds for a dense cell. Zero publishes every installation batch; the first and final batches are always published immediately. Terrain LOD replacements publish only when the replacement cell is complete.</summary>
     API_FIELD(Attributes="EditorOrder(1060), EditorDisplay(\"Foliage\"), Limit(0)") float FoliageClusterRebuildInterval = 0.1f;
     /// <summary>Legacy default foliage shadow setting.</summary>
     API_FIELD(Attributes="HideInEditor") bool FoliageCastShadows = true;
@@ -341,11 +484,29 @@ public:
     /// <summary>Whether committed terrain collision is ready in the direction of a world-space position.</summary>
     API_FUNCTION() bool IsGroundReady(API_PARAM(Ref) const Vector3& worldPosition) const;
 
+    /// <summary>Gets named world transforms of successfully spawned single-instance prefabs. Results are runtime-only, become available after terrain generation and placement, and are regenerated on rebuild. Destroyed instances retain their last recorded transform until rebuild.</summary>
+    API_FUNCTION() void GetSinglePrefabTransforms(API_PARAM(Out) Array<QuadSphereSinglePrefabTransform>& transforms) const;
+
+    /// <summary>Gets a single-instance prefab's world transform by its case-sensitive entry name.</summary>
+    /// <returns>True if the instance has been placed, including when it has since been destroyed; false if unknown or placement is pending or failed.</returns>
+    API_FUNCTION() bool TryGetSinglePrefabTransform(const String& name, API_PARAM(Out) Transform& worldTransform) const;
+
+    /// <summary>Called before a prefab is created. Subscribe before terrain placement begins. Set allowSpawn to false to suppress a saved destroyed placement. Called again if a streamed placement is reconsidered; a suppressed single instance is reconsidered on rebuild.</summary>
+    API_EVENT() Delegate<const String&, bool&> PrefabSpawning;
+    /// <summary>Called after creating and positioning a prefab but before parenting it to the planet and beginning play. Restore saved state here; the actor has no planet parent yet, and its scripts have already received OnAwake.</summary>
+    API_EVENT() Delegate<const String&, Actor*> PrefabPreparing;
+    /// <summary>Called before a quad-sphere-owned prefab is deactivated for streaming, rebuild or teardown. Externally destroyed actors must be saved by game code when they are destroyed.</summary>
+    API_EVENT() Delegate<const String&, Actor*> PrefabDespawning;
+
+    /// <summary>Gets the deterministic save identity for a currently spawned prefab root actor. Available during PrefabPreparing and while the actor is tracked.</summary>
+    API_FUNCTION() bool TryGetPrefabPlacementId(Actor* instance, API_PARAM(Out) String& placementId) const;
+
     ~QuadSphereActor() override;
     void OnBeginPlay() override;
     void OnEndPlay() override;
 
 private:
+    friend class QuadSphereBrush;
     QuadSphereRuntime* _runtime = nullptr;
     void UpdateTerrain();
 };
@@ -368,6 +529,15 @@ public:
 
     /// <summary>Optional material and foliage biome override.</summary>
     API_FIELD() QuadSphereBrushBiome BiomeOverride = QuadSphereBrushBiome::None;
+
+    /// <summary>Whether this brush paints vertex colors. Painting is independent of the terrain operation and biome override.</summary>
+    API_FIELD() bool PaintVertexColors = false;
+
+    /// <summary>RGBA paint target, with each component in the range [0, 1]. Brushes blend all channels over transparent black in brush order using their falloff. Set Mode to None for painting without terrain deformation. Paint is sampled at the unbrushed surface and follows the current patch resolution.</summary>
+    API_FIELD() Color VertexPaintColor = Color(0.0f);
+
+    /// <summary>Enables vertex color painting with the supplied RGBA target on the main thread. The brush must remain active and target the planet; moving, disabling or removing it removes its previous contribution. Paint-only changes update affected color buffers without rebuilding terrain, collision or foliage; updates wait for any active terrain generation. Save and restore runtime-created brushes in game code. Returns false when called off the main thread or for components outside [0, 1] or non-finite values.</summary>
+    API_FUNCTION() bool SetVertexColorPaint(const Color& color);
 
     /// <summary>Shape of the brush influence volume.</summary>
     API_FIELD() QuadSphereBrushShape Shape = QuadSphereBrushShape::Circle;

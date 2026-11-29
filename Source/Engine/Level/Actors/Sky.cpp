@@ -18,6 +18,7 @@
 #include "Engine/Graphics/Shaders/GPUConstantBuffer.h"
 #include "Engine/Graphics/Shaders/GPUShader.h"
 #include "Engine/Serialization/Serialization.h"
+#include "Engine/Engine/Time.h"
 #include "Engine/Level/Scene/SceneRendering.h"
 #if USE_EDITOR
 #include "Engine/Renderer/Lightmaps.h"
@@ -511,6 +512,7 @@ GPU_CB_STRUCT(PlanetCloudData {
     Float4 CloudColor;
     Float4 RenderSize;
     Float4 Quality;
+    Float4 CloudAnimation;
     });
 
 PlanetVolumetricClouds::PlanetVolumetricClouds(const SpawnParams& params)
@@ -590,6 +592,10 @@ void PlanetVolumetricClouds::Serialize(SerializeStream& stream, const void* othe
     SERIALIZE(Coverage);
     SERIALIZE(Density);
     SERIALIZE(CloudScale);
+    SERIALIZE(NoiseType);
+    SERIALIZE(CloudWindDirection);
+    SERIALIZE(CloudAnimationSpeed);
+    SERIALIZE(CloudEvolution);
     SERIALIZE(CloudColor);
     SERIALIZE(SunLight);
     SERIALIZE(AtmosphereColorInfluence);
@@ -611,6 +617,10 @@ void PlanetVolumetricClouds::Deserialize(DeserializeStream& stream, ISerializeMo
     DESERIALIZE(Coverage);
     DESERIALIZE(Density);
     DESERIALIZE(CloudScale);
+    DESERIALIZE(NoiseType);
+    DESERIALIZE(CloudWindDirection);
+    DESERIALIZE(CloudAnimationSpeed);
+    DESERIALIZE(CloudEvolution);
     DESERIALIZE(CloudColor);
     DESERIALIZE(SunLight);
     DESERIALIZE(AtmosphereColorInfluence);
@@ -675,7 +685,14 @@ void PlanetVolumetricClouds::DrawFog(GPUContext* context, RenderContext& renderC
     data.SunColor = Float4(sun ? sun->Color.ToFloat3() * sun->Color.A : Float3::One, 0.0f);
     data.CloudColor = Float4(CloudColor.ToFloat3() * CloudColor.A, Math::Max(CloudBrightness, 0.0f));
     data.RenderSize = Float4((float)width, (float)height, 1.0f / width, 1.0f / height);
-    data.Quality = Float4((float)Math::Clamp(RaymarchSteps, 1, 128), (float)Math::Clamp(ShadowSampleFrequency, 1, 16), Math::Max(NightEmission, 0.0f), 0.0f);
+    const float noiseType = (float)Math::Clamp((int32)NoiseType, (int32)PlanetCloudNoiseType::Value, (int32)PlanetCloudNoiseType::Perlin);
+    data.Quality = Float4((float)Math::Clamp(RaymarchSteps, 1, 128), (float)Math::Clamp(ShadowSampleFrequency, 1, 16), Math::Max(NightEmission, 0.0f), noiseType);
+    Vector3 windDirection = CloudWindDirection;
+    const double windLength = windDirection.Length();
+    if (windLength > 0.0001)
+        windDirection /= windLength;
+    const float animationDistance = (float)Time::Draw.UnscaledTime.GetTotalSeconds() * Math::Max(CloudAnimationSpeed, 0.0f) / Math::Max(CloudScale, 1.0f);
+    data.CloudAnimation = Float4(windDirection * animationDistance, animationDistance * Math::Saturate(CloudEvolution));
     auto cb = _shader->GPU->GetCB(1);
     context->UpdateCB(cb, &data);
     context->BindCB(1, cb);

@@ -24,6 +24,11 @@ private:
 
 public:
     /// <summary>
+    /// Whether foliage clusters use occlusion culling. Set before the actor is activated; not serialized.
+    /// </summary>
+    bool UseOcclusionCulling = true;
+
+    /// <summary>
     /// The allocated foliage instances. It's read-only.
     /// </summary>
     ChunkedArray<FoliageInstance, FOLIAGE_INSTANCE_CHUNKS_SIZE> Instances;

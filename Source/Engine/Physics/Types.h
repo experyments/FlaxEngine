@@ -175,6 +175,53 @@ API_STRUCT(NoDefault) struct RayCastHit
 };
 
 /// <summary>
+/// Input for a native batch raycast. Direction must be normalized and MaxDistance must be positive.
+/// </summary>
+struct PhysicsBatchRayCast
+{
+    Vector3 Origin = Vector3::Zero;
+    Vector3 Direction = Vector3::Zero;
+    float MaxDistance = MAX_float;
+    uint32 LayerMask = MAX_uint32;
+    bool HitTriggers = true;
+};
+
+/// <summary>
+/// Input for a native batch sphere sweep. Radius and MaxDistance must be positive and Direction must be normalized.
+/// </summary>
+struct PhysicsBatchSphereCast
+{
+    Vector3 Center = Vector3::Zero;
+    Vector3 Direction = Vector3::Zero;
+    float Radius = 0.0f;
+    float MaxDistance = MAX_float;
+    uint32 LayerMask = MAX_uint32;
+    bool HitTriggers = true;
+};
+
+/// <summary>
+/// Outcome of an individual batch query.
+/// </summary>
+enum class PhysicsBatchQueryStatus : uint8
+{
+    /// <summary>Invalid input; do not treat this as a miss.</summary>
+    InvalidInput,
+    /// <summary>No matching collider was hit.</summary>
+    Miss,
+    /// <summary>The closest matching hit is available in PhysicsBatchQueryResult::Hit.</summary>
+    Hit,
+};
+
+/// <summary>
+/// One batch query result. Hit is valid only when Status is Hit; its collider and material are non-owning pointers.
+/// </summary>
+struct PhysicsBatchQueryResult
+{
+    PhysicsBatchQueryStatus Status = PhysicsBatchQueryStatus::InvalidInput;
+    RayCastHit Hit{};
+};
+
+/// <summary>
 /// Physics collision shape variant for different shapes such as box, sphere, capsule.
 /// </summary>
 struct FLAXENGINE_API CollisionShape

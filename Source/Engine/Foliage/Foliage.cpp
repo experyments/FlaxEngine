@@ -180,7 +180,7 @@ void Foliage::DrawCluster(DrawContext& context, FoliageCluster* cluster, DrawCal
     // Main-view occlusion culling
     uint32 cullingId = 0;
     bool isMain = context.RenderContext.View.Pass != DrawPass::Depth;
-    if (isMain && !context.RenderContext.Buffers->TestOcclusionCulling(context.Scene, this, cluster->TotalBounds, cullingId, cluster))
+    if (UseOcclusionCulling && isMain && !context.RenderContext.Buffers->TestOcclusionCulling(context.Scene, this, cluster->TotalBounds, cullingId, cluster))
         return;
 
     // Draw visible children

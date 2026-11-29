@@ -799,7 +799,7 @@ void MaterialGenerator::ProcessGroupMaterial(Box* box, Node* node, Value& value)
     case 54:
     {
         const auto layer = node->Values[0].AsInt;
-        if (layer < 0 || layer > 4)
+        if (layer < 0 || layer > 7)
         {
             value = Value::Zero;
             OnError(node, box, TEXT("Invalid quad sphere layer index."));
@@ -811,10 +811,10 @@ void MaterialGenerator::ProcessGroupMaterial(Box* box, Node* node, Value& value)
             value = Value::Zero;
             break;
         }
-        _treeLayer->UsageFlags |= MaterialUsageFlags::UseVertexColor;
-        value = layer == 4
-            ? Value(VariantType::Float, TEXT("saturate(1.0 - dot(GetVertexColor(input), float4(1, 1, 1, 1)))"))
-            : Value(VariantType::Float, String::Format(TEXT("GetVertexColor(input)[{0}]"), layer));
+        const int32 weightLayer = layer == 4 ? 0 : layer < 4 ? layer + 1 : layer;
+        const int32 uvChannel = weightLayer / 2 + 1;
+        const int32 uvComponent = weightLayer % 2;
+        value = Value(VariantType::Float, String::Format(TEXT("input.TexCoords[{0}][{1}]"), uvChannel, uvComponent));
         break;
     }
     default:

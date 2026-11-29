@@ -4,6 +4,7 @@
 
 #include "Engine/Core/Math/Vector3.h"
 #include "Engine/Core/Math/Quaternion.h"
+#include "Engine/Core/Types/Span.h"
 #include "Engine/Scripting/ScriptingObject.h"
 #include "Types.h"
 
@@ -133,6 +134,59 @@ public:
     API_FUNCTION() void CollectResults();
 
 public:
+    // EnTT projectile integration (native C++; the engine does not own or modify the registry):
+    // - During a fixed step, gather motion from the registry into reusable query and entt::entity arrays.
+    //   Append an entity only when appending its query, so results[i] belongs to entities[i].
+    // - Use the projectile's world position at the start of the step as Origin/Center and its proposed
+    //   displacement as the sweep.
+    //   For finite, positive distance = displacement.Length(), use Direction = displacement / distance and
+    //   MaxDistance = (float)distance. Reject distances outside float range before casting. Handle zero motion
+    //   separately (for example, with an overlap query); do not normalize a zero vector.
+    // - Run on the main thread in FixedUpdate before automatic simulation starts, or in LateFixedUpdate after
+    //   results are collected. Do not mutate the physics scene concurrently; manual simulation needs the same rule.
+    // - Process results only if the batch call succeeded. For each index, verify the entity is still valid and
+    //   still has the required components, then handle Hit, Miss and InvalidInput separately. Defer registry
+    //   structural changes until it is safe to apply them; do not retain hit pointers past object lifetimes.
+    // - These are closest-hit queries against the current scene state, not relative-motion CCD for moving targets.
+    //   LayerMask and HitTriggers filter candidates, but there is no ignored-actor parameter. Ignoring the shooter
+    //   only after a hit can hide a target behind it; use suitable layers or implement a query filter instead.
+    /// <summary>
+    /// Executes native raycasts synchronously, writing one closest-hit result per input in the same order.
+    /// </summary>
+    /// <remarks>
+    /// Call on the main thread outside simulation. The caller must prevent concurrent scene changes and keep
+    /// hit objects alive while using the results. Positions and distances must be finite, scene-relative
+    /// positions representable as floats, distances positive, and directions normalized. Invalid queries are
+    /// reported per result. Inputs and results must not overlap. This does not schedule jobs or synchronize
+    /// other physics scene access.
+    /// </remarks>
+    /// <param name="queries">The queries.</param>
+    /// <param name="results">Caller-owned output with exactly the same length as queries.</param>
+    /// <returns>True if the batch was processed; false on a scene, thread, simulation, or span error (results unchanged).</returns>
+    bool RayCastBatch(Span<const PhysicsBatchRayCast> queries, Span<PhysicsBatchQueryResult> results);
+
+    // Sphere batch call sketch after gathering one query and entity per moving projectile. Here queries is
+    // Array<PhysicsBatchSphereCast>, results is Array<PhysicsBatchQueryResult>, and scene is a PhysicsScene*:
+    //   results.Resize(queries.Count());
+    //   const bool processed = scene->SphereCastBatch(
+    //       Span<const PhysicsBatchSphereCast>(queries.Get(), queries.Count()),
+    //       Span<PhysicsBatchQueryResult>(results.Get(), results.Count()));
+    // On failure, handle the batch error without consuming results or advancing the gathered projectiles.
+    // Set Center, Direction, Radius, MaxDistance, LayerMask and HitTriggers for each query. On a hit, Distance
+    // is the sphere center's travel distance; Point is a surface contact and may be undefined for initial overlap.
+    // For point projectiles, use PhysicsBatchRayCast and RayCastBatch with the same mapping and result handling.
+    /// <summary>
+    /// Executes native sphere sweeps synchronously, writing one closest-hit result per input in the same order.
+    /// </summary>
+    /// <remarks>
+    /// The same threading, lifetime, span and input requirements as RayCastBatch apply; radius must also be
+    /// finite and positive. Initial overlaps follow the behavior of SphereCast; their hit position may be undefined.
+    /// </remarks>
+    /// <param name="queries">The queries.</param>
+    /// <param name="results">Caller-owned output with exactly the same length as queries.</param>
+    /// <returns>True if the batch was processed; false on a scene, thread, simulation, or span error (results unchanged).</returns>
+    bool SphereCastBatch(Span<const PhysicsBatchSphereCast> queries, Span<PhysicsBatchQueryResult> results);
+
     /// <summary>
     /// Performs a line between two points in the scene.
     /// </summary>

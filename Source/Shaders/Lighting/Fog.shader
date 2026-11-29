@@ -32,7 +32,8 @@ float4 CloudSunDirection;
 float4 CloudSunColor;
 float4 CloudTint;
 float4 CloudRenderSize;
-float4 CloudQuality; // Raymarch steps, shadow sample frequency, night emission
+float4 CloudQuality; // Raymarch steps, shadow sample frequency, night emission, noise type
+float4 CloudAnimation; // Wind offset and independent sample evolution
 META_CB_END
 
 DECLARE_GBUFFERDATA_ACCESS(GBuffer)
@@ -98,7 +99,7 @@ float2 CloudSphereIntersections(float3 camera, float altitude, float height, flo
 
 float CloudDensityAt(float3 position, float altitude)
 {
-	return PlanetCloudDensity(position, altitude, CloudGeometry, CloudSettings.x, CloudSettings.y);
+	return PlanetCloudDensity(position, altitude, CloudGeometry, CloudSettings.x, CloudSettings.y, (int)CloudQuality.w, CloudAnimation);
 }
 
 float4 RaymarchPlanetClouds(Quad_VS2PS input)

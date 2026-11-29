@@ -70,6 +70,7 @@ float4 CloudCameraFromCenter;
 float4 CloudGeometry;
 float4 CloudSettings;
 float4 CloudAlbedo;
+float4 CloudAnimation;
 META_CB_END
 
 META_CB_BEGIN(2, PerLight)
@@ -252,7 +253,7 @@ void CS_Initialize(uint3 DispatchThreadId : SV_DispatchThreadID)
 		float3 offset = (positionWS - GBuffer.ViewPos) * 0.00001f;
 		float3 camera = CloudCameraFromCenter.xyz;
 		float cloudAltitude = CloudAltitude(camera, length(camera), CloudCameraFromCenter.w, offset);
-		float cloudDensity = PlanetCloudDensity(camera + offset, cloudAltitude, CloudGeometry, CloudSettings.x, CloudSettings.y);
+		float cloudDensity = PlanetCloudDensity(camera + offset, cloudAltitude, CloudGeometry, CloudSettings.x, CloudSettings.y, (int)CloudSettings.w, CloudAnimation);
 		float cloudExtinction = cloudDensity * CloudSettings.z * 0.00001f;
 		float3 cloudScattering = saturate(CloudAlbedo.rgb) * cloudExtinction;
 		scattering += cloudScattering;

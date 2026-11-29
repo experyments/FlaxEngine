@@ -17,6 +17,7 @@
 #include "Engine/Content/Content.h"
 #include "Engine/Engine/Engine.h"
 #include "Engine/Engine/Units.h"
+#include "Engine/Engine/Time.h"
 #include "Engine/Level/Actors/Sky.h"
 
 // Must match shader source
@@ -69,6 +70,7 @@ GPU_CB_STRUCT(Data {
     Float4 CloudGeometry;
     Float4 CloudSettings;
     Float4 CloudAlbedo;
+    Float4 CloudAnimation;
     });
 
 GPU_CB_STRUCT(PerLight {
@@ -306,6 +308,7 @@ bool VolumetricFogPass::Init(FrameCache& cache, RenderContext& renderContext, GP
     cache.Data.CloudGeometry = Float4(0, 0, 0, 0);
     cache.Data.CloudSettings = Float4(0, 0, 0, 0);
     cache.Data.CloudAlbedo = Float4(0, 0, 0, 0);
+    cache.Data.CloudAnimation = Float4(0, 0, 0, 0);
     const auto clouds = dynamic_cast<PlanetVolumetricClouds*>(renderContext.List->PlanetClouds);
     if (clouds && clouds->Coverage > 0.0f && clouds->Density > 0.0f && clouds->VolumetricFogContribution > 0.0f)
     {
@@ -318,8 +321,15 @@ bool VolumetricFogPass::Init(FrameCache& cache, RenderContext& renderContext, GP
         {
             cache.Data.CloudCameraFromCenter = Float4((Float3)(camera * 0.00001), altitude);
             cache.Data.CloudGeometry = Float4(radius * 0.00001f, Math::Max(clouds->CloudBaseHeight, 0.0f) * 0.00001f, Math::Max(clouds->CloudThickness, 1.0f) * 0.00001f, Math::Max(clouds->CloudScale, 1.0f) * 0.00001f);
-            cache.Data.CloudSettings = Float4(Math::Saturate(clouds->Coverage), Math::Max(clouds->Density, 0.0f), Math::Max(clouds->VolumetricFogContribution, 0.0f), 0.0f);
+            const float noiseType = (float)Math::Clamp((int32)clouds->NoiseType, (int32)PlanetCloudNoiseType::Value, (int32)PlanetCloudNoiseType::Perlin);
+            cache.Data.CloudSettings = Float4(Math::Saturate(clouds->Coverage), Math::Max(clouds->Density, 0.0f), Math::Max(clouds->VolumetricFogContribution, 0.0f), noiseType);
             cache.Data.CloudAlbedo = Float4(clouds->CloudColor.ToFloat3() * clouds->CloudColor.A, 0.0f);
+            Vector3 windDirection = clouds->CloudWindDirection;
+            const double windLength = windDirection.Length();
+            if (windLength > 0.0001)
+                windDirection /= windLength;
+            const float animationDistance = (float)Time::Draw.UnscaledTime.GetTotalSeconds() * Math::Max(clouds->CloudAnimationSpeed, 0.0f) / Math::Max(clouds->CloudScale, 1.0f);
+            cache.Data.CloudAnimation = Float4(windDirection * animationDistance, animationDistance * Math::Saturate(clouds->CloudEvolution));
         }
     }
     /*static bool log = true;

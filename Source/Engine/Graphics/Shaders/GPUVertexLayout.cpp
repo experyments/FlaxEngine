@@ -269,7 +269,8 @@ GPUVertexLayout* GPUVertexLayout::Merge(GPUVertexLayout* base, GPUVertexLayout* 
                     VertexElement ne = { e.Type, missingSlotOverride != -1 ? (byte)missingSlotOverride : e.Slot, 0, e.PerInstance, e.Format };
                     if (e.Type == VertexElement::Types::TexCoord1 || 
                         e.Type == VertexElement::Types::TexCoord2 || 
-                        e.Type == VertexElement::Types::TexCoord3)
+                        e.Type == VertexElement::Types::TexCoord3 ||
+                        e.Type == VertexElement::Types::TexCoord4)
                     {
                         // Alias missing texcoords with existing texcoords
                         for (const VertexElement& ee : newElements)
