@@ -486,7 +486,7 @@ namespace FlaxEditor.Content
 
             // Draw thumbnail
             if (_thumbnail.IsValid)
-                Render2D.DrawSprite(_thumbnail, rectangle);
+                Render2D.DrawSprite(_thumbnail, rectangle, this is ContentFolder folder ? folder.IconColor : Color.White);
             else
                 Render2D.FillRectangle(rectangle, Color.Black);
         }
@@ -510,7 +510,7 @@ namespace FlaxEditor.Content
 
             // Draw thumbnail
             if (_thumbnail.IsValid)
-                Render2D.DrawSprite(_thumbnail, rectangle);
+                Render2D.DrawSprite(_thumbnail, rectangle, this is ContentFolder folder ? folder.IconColor : Color.White);
             else
                 Render2D.FillRectangle(rectangle, Color.Black);
         }

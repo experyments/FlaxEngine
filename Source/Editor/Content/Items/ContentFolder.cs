@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using FlaxEditor.GUI.Drag;
+using FlaxEditor.GUI.Input;
 using FlaxEngine;
 using FlaxEngine.GUI;
 
@@ -40,6 +41,32 @@ namespace FlaxEditor.Content
     {
         private DragItems _dragOverItems;
         private bool _validDragOver;
+        private Color _iconColor = Color.White;
+        private bool _colorLoaded;
+
+        private static string ColorCacheKey(string path) => "ContentFolderColor:" + StringUtils.NormalizePath(path);
+
+        /// <summary>
+        /// Gets the folder icon tint, or white when no custom color is set.
+        /// </summary>
+        public Color IconColor
+        {
+            get
+            {
+                if (!_colorLoaded)
+                {
+                    _colorLoaded = true;
+                    if (Editor.Instance.ProjectCache.TryGetCustomData(ColorCacheKey(Path), out string value))
+                    {
+                        if (Color.TryParseHex(value, out var color))
+                            _iconColor = color;
+                        else
+                            Editor.LogWarning($"Invalid folder color for '{Path}': {value}");
+                    }
+                }
+                return _iconColor;
+            }
+        }
 
         /// <summary>
         /// Gets the type of the folder.
@@ -138,12 +165,62 @@ namespace FlaxEditor.Content
         /// <inheritdoc />
         internal override void UpdatePath(string value)
         {
+            var oldKey = ColorCacheKey(Path);
+            var newKey = ColorCacheKey(value);
+            var cache = Editor.Instance.ProjectCache;
+            if (oldKey != newKey && cache.TryGetCustomData(oldKey, out string color))
+            {
+                cache.SetCustomData(newKey, color);
+                cache.RemoveCustomData(oldKey);
+            }
             base.UpdatePath(value);
 
             ShortName = System.IO.Path.GetFileName(value);
 
             // Update node text
             Node.Text = ShortName;
+        }
+
+        /// <inheritdoc />
+        public override void OnContextMenu(FlaxEditor.GUI.ContextMenu.ContextMenu menu)
+        {
+            base.OnContextMenu(menu);
+            var setColor = menu.AddButton("Set folder color...", () =>
+            {
+                if (ColorValueBox.ShowPickColorDialog == null)
+                {
+                    Editor.LogError("Cannot set folder color: the color picker is unavailable.");
+                    return;
+                }
+                ColorValueBox.ShowPickColorDialog(Editor.Instance.Windows.ContentWin, IconColor, (color, sliding) =>
+                {
+                    if (!Exists)
+                    {
+                        Editor.LogWarning($"Cannot set color for missing folder '{Path}'.");
+                        return;
+                    }
+                    _iconColor = new Color(Mathf.Clamp(color.R, 0.0f, 1.0f), Mathf.Clamp(color.G, 0.0f, 1.0f), Mathf.Clamp(color.B, 0.0f, 1.0f), 1.0f);
+                    _colorLoaded = true;
+                    var value = _iconColor.ToHexString();
+                    _iconColor = Color.FromHex(value);
+                    Editor.Instance.ProjectCache.SetCustomData(ColorCacheKey(Path), value);
+                }, useDynamicEditing: false);
+            });
+            setColor.TooltipText = "Tint this folder's icon. Stored in the local project cache.";
+            var reset = menu.AddButton("Reset folder color", () =>
+            {
+                _iconColor = Color.White;
+                _colorLoaded = true;
+                Editor.Instance.ProjectCache.RemoveCustomData(ColorCacheKey(Path));
+            });
+            reset.Enabled = Editor.Instance.ProjectCache.HasCustomData(ColorCacheKey(Path));
+        }
+
+        /// <inheritdoc />
+        public override void OnDelete()
+        {
+            Editor.Instance.ProjectCache.RemoveCustomData(ColorCacheKey(Path));
+            base.OnDelete();
         }
 
         /// <inheritdoc />

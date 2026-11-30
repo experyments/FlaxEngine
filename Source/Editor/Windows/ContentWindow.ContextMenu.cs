@@ -60,6 +60,7 @@ namespace FlaxEditor.Windows
 
             if (item is ContentFolder contentFolder && contentFolder.Node is ProjectFolderTreeNode)
             {
+                contentFolder.OnContextMenu(cm);
                 cm.AddButton(Utilities.Constants.ShowInExplorer, () => FileSystem.ShowFileExplorer(CurrentViewFolder.Path));
             }
             else if (isValidElement)

@@ -114,6 +114,22 @@ public:
     static bool SphereCastBatch(Span<const PhysicsBatchSphereCast> queries, Span<PhysicsBatchQueryResult> results);
 
     /// <summary>
+    /// Retrieves the world-space geometric face normal for a native raycast or sweep hit without another query.
+    /// </summary>
+    /// <remarks>
+    /// Supports triangle and convex mesh colliders. Triangle normals follow the cooked collision mesh winding,
+    /// including PhysX's mirrored-scale convention; convex normals point outwards. Unlike the contact normal,
+    /// the result is not oriented toward the query. Hits at zero or negative distance (including initial overlaps),
+    /// primitive colliders, terrain and invalid face indices are unsupported. Call on the main thread outside
+    /// simulation, before the hit collider or its shape is moved, changed, or destroyed. The hit's collider
+    /// pointer must still be valid. This uses the current physics shape pose, so it must match the query pose.
+    /// </remarks>
+    /// <param name="hit">A successful, still-valid query hit.</param>
+    /// <param name="normal">The unit face normal, modified only on success.</param>
+    /// <returns>True if a face normal was retrieved; otherwise false.</returns>
+    static bool TryGetFaceNormal(const RayCastHit& hit, Vector3& normal);
+
+    /// <summary>
     /// Performs a line between two points in the scene.
     /// </summary>
     /// <param name="start">The start position of the line.</param>

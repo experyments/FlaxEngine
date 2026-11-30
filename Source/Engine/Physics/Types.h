@@ -148,7 +148,8 @@ API_STRUCT(NoDefault) struct RayCastHit
     API_FIELD() PhysicalMaterial* Material = nullptr;
 
     /// <summary>
-    /// The normal of the surface the ray hit.
+    /// The query contact normal. For sweeps this may differ from the geometric mesh face normal.
+    /// Native code can use Physics::TryGetFaceNormal to retrieve the latter for mesh colliders.
     /// </summary>
     API_FIELD() Vector3 Normal;
 

@@ -184,6 +184,7 @@ public:
     static void SetShapeFilterMask(void* shape, uint32 mask0, uint32 mask1);
     static void* GetShapeActor(void* shape);
     static void GetShapePose(void* shape, Vector3& position, Quaternion& orientation);
+    static bool TryGetShapeFaceNormal(void* shape, uint32 faceIndex, Vector3& normal);
     static CollisionShape::Types GetShapeType(void* shape);
     static void GetShapeLocalPose(void* shape, Vector3& position, Quaternion& orientation);
     static void SetShapeLocalPose(void* shape, const Vector3& position, const Quaternion& orientation);

@@ -285,6 +285,27 @@ bool Physics::SphereCastBatch(Span<const PhysicsBatchSphereCast> queries, Span<P
     return DefaultScene->SphereCastBatch(queries, results);
 }
 
+bool Physics::TryGetFaceNormal(const RayCastHit& hit, Vector3& normal)
+{
+    if (!IsInMainThread())
+    {
+        LOG(Error, "Mesh face normal lookup must execute on the main thread.");
+        return false;
+    }
+    if (!hit.Collider || hit.FaceIndex == MAX_uint32 || !std::isfinite(hit.Distance) || hit.Distance <= 0.0f)
+        return false;
+    const auto collider = ScriptingObject::Cast<Collider>(hit.Collider);
+    if (!collider)
+        return false;
+    const auto scene = collider->GetPhysicsScene();
+    if (!scene || !scene->GetPhysicsScene() || scene->IsDuringSimulation())
+    {
+        LOG(Error, "Mesh face normal lookup requires an initialized physics scene outside simulation.");
+        return false;
+    }
+    return PhysicsBackend::TryGetShapeFaceNormal(collider->GetPhysicsShape(), hit.FaceIndex, normal);
+}
+
 bool Physics::LineCast(const Vector3& start, const Vector3& end, uint32 layerMask, bool hitTriggers)
 {
     return DefaultScene->LineCast(start, end, layerMask, hitTriggers);

@@ -31,6 +31,7 @@
 #include <ThirdParty/PhysX/PxQueryFiltering.h>
 #include <ThirdParty/PhysX/extensions/PxFixedJoint.h>
 #include <ThirdParty/PhysX/extensions/PxSphericalJoint.h>
+#include <cmath>
 #include <cstring>
 #if WITH_VEHICLE
 #include "Engine/Core/Collections/Sorting.h"
@@ -2730,6 +2731,53 @@ void PhysicsBackend::GetShapePose(void* shape, Vector3& position, Quaternion& or
     const Vector3 sceneOrigin = SceneOrigins[actorPhysX->getScene()];
     position = P2C(pose.p) + sceneOrigin;
     orientation = P2C(pose.q);
+}
+
+bool PhysicsBackend::TryGetShapeFaceNormal(void* shape, uint32 faceIndex, Vector3& normal)
+{
+    if (!shape || faceIndex == MAX_uint32)
+        return false;
+    const auto shapePhysX = static_cast<PxShape*>(shape);
+    const auto actor = shapePhysX->getActor();
+    if (!actor)
+        return false;
+
+    const PxGeometry& geometry = shapePhysX->getGeometry();
+    PxVec3 localNormal;
+    switch (geometry.getType())
+    {
+    case PxGeometryType::eTRIANGLEMESH:
+    {
+        const auto& mesh = static_cast<const PxTriangleMeshGeometry&>(geometry);
+        if (!mesh.triangleMesh || faceIndex >= mesh.triangleMesh->getNbTriangles())
+            return false;
+        PxTriangle triangle;
+        PxMeshQuery::getTriangle(mesh, PxTransform(PxIdentity), faceIndex, triangle);
+        triangle.denormalizedNormal(localNormal);
+        break;
+    }
+    case PxGeometryType::eCONVEXMESH:
+    {
+        const auto& mesh = static_cast<const PxConvexMeshGeometry&>(geometry);
+        if (!mesh.convexMesh || faceIndex >= mesh.convexMesh->getNbPolygons())
+            return false;
+        PxHullPolygon polygon;
+        if (!mesh.convexMesh->getPolygonData(faceIndex, polygon))
+            return false;
+        localNormal = mesh.scale.getInverse().transform(PxVec3(polygon.mPlane[0], polygon.mPlane[1], polygon.mPlane[2]));
+        break;
+    }
+    default:
+        return false;
+    }
+
+    const float lengthSquared = localNormal.magnitudeSquared();
+    if (!std::isfinite(lengthSquared) || lengthSquared <= 0.0f)
+        return false;
+    localNormal.normalize();
+    const PxQuat rotation = actor->getGlobalPose().q * shapePhysX->getLocalPose().q;
+    normal = P2C(rotation.rotate(localNormal));
+    return true;
 }
 
 CollisionShape::Types PhysicsBackend::GetShapeType(void* shape)

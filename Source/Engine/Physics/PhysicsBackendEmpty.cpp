@@ -411,6 +411,11 @@ void PhysicsBackend::GetShapePose(void* shape, Vector3& position, Quaternion& or
 {
 }
 
+bool PhysicsBackend::TryGetShapeFaceNormal(void* shape, uint32 faceIndex, Vector3& normal)
+{
+    return false;
+}
+
 CollisionShape::Types PhysicsBackend::GetShapeType(void* shape)
 {
     return CollisionShape::Types::Box;

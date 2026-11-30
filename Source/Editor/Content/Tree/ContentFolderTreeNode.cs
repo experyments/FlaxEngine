@@ -251,7 +251,7 @@ public class ContentFolderTreeNode : TreeNode
         var icon = IsExpanded ? Editor.Instance.Icons.FolderOpen32 : Editor.Instance.Icons.FolderClosed32;
         var iconSize = Mathf.Clamp(16.0f * scale, 12.0f, 28.0f);
         var iconRect = new Rectangle(TextRect.Left - iconSize - 2.0f, (HeaderHeight - iconSize) * 0.5f, iconSize, iconSize);
-        Render2D.DrawSprite(icon, iconRect);
+        Render2D.DrawSprite(icon, iconRect, _folder.IconColor);
     }
 
     /// <inheritdoc />

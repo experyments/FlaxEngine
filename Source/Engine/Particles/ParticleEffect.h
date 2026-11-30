@@ -340,6 +340,11 @@ public:
     API_PROPERTY(Attributes="NoSerialize, HideInEditor") bool GetIsPlaying() const;
 
     /// <summary>
+    /// Gets whether the particle effect has been stopped, as opposed to paused.
+    /// </summary>
+    API_PROPERTY(Attributes="NoSerialize, HideInEditor") bool GetIsStopped() const;
+
+    /// <summary>
     /// Resets the particles simulation state (clears the instance state data but preserves the instance parameters values).
     /// </summary>
     API_FUNCTION() void ResetSimulation();

@@ -266,6 +266,11 @@ bool ParticleEffect::GetIsPlaying() const
     return _isPlaying;
 }
 
+bool ParticleEffect::GetIsStopped() const
+{
+    return _isStopped;
+}
+
 void ParticleEffect::ResetSimulation()
 {
     Instance.ClearState();
