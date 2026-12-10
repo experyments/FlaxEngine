@@ -24,6 +24,8 @@
 #include "Engine/Level/Prefabs/PrefabManager.h"
 #include "Engine/Level/SceneQuery.h"
 #include "Engine/Physics/CollisionData.h"
+#include "Engine/Physics/PhysicsBackend.h"
+#include "Engine/Physics/PhysicsScene.h"
 #include "Engine/Physics/Colliders/BoxCollider.h"
 #include "Engine/Physics/Colliders/MeshCollider.h"
 #include "Engine/Platform/CPUInfo.h"
@@ -172,7 +174,8 @@ namespace
 
     struct QuadSphereFoliageCollider
     {
-        ScriptingObjectReference<BoxCollider> Actor;
+        ScriptingObjectReference<Collider> Actor;
+        bool IsMesh = false;
     };
 
     struct QuadSphereFoliageCollisionCandidate
@@ -201,6 +204,7 @@ namespace
         ScriptingObjectReference<Actor> Instance;
         Guid InstanceId = Guid::Empty;
         bool SpawnAttempted = false;
+        bool SpawnFailed = false;
         bool NotifyDespawn = false;
     };
 
@@ -1298,6 +1302,14 @@ namespace
             return weight * weight * (3.0 - 2.0 * weight);
         }
 
+        // Beach layer weight: full below sea level, otherwise the beach band weight
+        static double BeachBiomeWeight(double height, double beach, const QuadSphereTerrainSnapshot& settings)
+        {
+            if (settings.SimpleSphere || settings.BeachWidth <= 0.0)
+                return 0.0;
+            return height < settings.WaterHeight - settings.Radius ? 1.0 : beach;
+        }
+
         static double FlattenBeach(double height, double weight, const QuadSphereTerrainSnapshot& settings)
         {
             if (weight <= 0.0 || settings.BeachSmoothing <= 0.0f)
@@ -1580,6 +1592,68 @@ namespace
             return weights;
         }
 
+        static double PlacementBiomeWeight(const QuadSphereBiomeWeights& biome, double biomeBeach,
+                                           const QuadSphereTerrainSnapshot& settings, QuadSpherePrefabBiomes eligible)
+        {
+            double result = 0.0;
+            double continuingWeight = 0.0;
+            double eligibleContinuingWeight = 0.0;
+            // Transfer continuing biome weights back from the beach, retaining unquantized placement probabilities.
+            for (int32 i = 1; i < 8; i++)
+            {
+                const double layerWeight = biome.Layers[i] / 255.0;
+                const bool layerEligible = ((int32)eligible & QuadSphereBiomeFlag(i)) != 0;
+                if (layerEligible)
+                    result += layerWeight * (1.0 - biomeBeach);
+                if (settings.BiomeLayers[i].ContinueMaterialBelowSeaLevel)
+                {
+                    continuingWeight += layerWeight;
+                    if (layerEligible)
+                        eligibleContinuingWeight += layerWeight;
+                }
+            }
+            if (((int32)eligible & (int32)QuadSpherePrefabBiomes::Beach) != 0)
+                result += biomeBeach * (1.0 - continuingWeight);
+            result += eligibleContinuingWeight * biomeBeach;
+            return result;
+        }
+
+        static QuadSphereBiomeWeights ApplyMaterialBeachWeight(const QuadSphereBiomeWeights& biome, double biomeBeach,
+                                                               const QuadSphereTerrainSnapshot& settings)
+        {
+            bool hasContinuingBiome = false;
+            for (int32 i = 1; i < 8; i++)
+                hasContinuingBiome |= biome.Layers[i] != 0 && settings.BiomeLayers[i].ContinueMaterialBelowSeaLevel;
+            if (!hasContinuingBiome || biomeBeach <= 0.0)
+                return ApplyBeachWeight(biome, biomeBeach);
+
+            double weights[8] = {};
+            for (int32 i = 1; i < 8; i++)
+            {
+                const double layerBeach = settings.BiomeLayers[i].ContinueMaterialBelowSeaLevel ? 0.0 : biomeBeach;
+                weights[i] = biome.Layers[i] * (1.0 - layerBeach);
+                weights[0] += biome.Layers[i] - weights[i];
+            }
+            QuadSphereBiomeWeights result;
+            int32 remaining = 255;
+            for (int32 i = 0; i < 8; i++)
+            {
+                result.Layers[i] = (byte)std::floor(weights[i]);
+                remaining -= result.Layers[i];
+                weights[i] -= result.Layers[i];
+            }
+            while (remaining-- > 0)
+            {
+                int32 best = 0;
+                for (int32 i = 1; i < 8; i++)
+                    if (weights[i] > weights[best])
+                        best = i;
+                result.Layers[best]++;
+                weights[best] = -1.0;
+            }
+            return result;
+        }
+
         static QuadSphereBiomeWeights ApplyBrushBiomes(const Double3& direction, double baseHeight, const QuadSphereBiomeWeights& biome,
                                                        const QuadSphereTerrainSnapshot& settings, bool* wasApplied = nullptr)
         {
@@ -1710,10 +1784,22 @@ namespace
             const QuadSphereBiomeWeights sampledBiome = BiomeWeights(direction, settings, weights, biome != nullptr);
             if (biome)
                 *biome = sampledBiome;
+
+            const double seaDelta = height - (settings.WaterHeight - settings.Radius);
+            double seaFade = 1.0;
+            if (settings.BeachWidth > 0.0)
+            {
+                const double t = Math::Clamp(seaDelta / settings.BeachWidth, 0.0, 1.0);
+                const double smooth = t * t * (3.0 - 2.0 * t);
+                seaFade = t + (smooth - t) * settings.BeachSmoothing;
+            }
+            else if (seaDelta < 0.0)
+                seaFade = 0.0;
             for (int32 layerIndex = 1; layerIndex < settings.BiomeLayerCount; layerIndex++)
             {
                 const auto& layer = settings.TerrainLayers[layerIndex];
-                if (layer.Height == 0.0f || weights[layerIndex] <= 0.0)
+                const double layerWeight = weights[layerIndex] * (layer.ContinueBelowSeaLevel ? 1.0 : seaFade);
+                if (layer.Height == 0.0f || layerWeight <= 0.0)
                     continue;
                 const uint32 layerSeed = (uint32)settings.NoiseSeed + (uint32)layer.SeedOffset;
                 double mountainMask = 0.0;
@@ -1724,7 +1810,7 @@ namespace
                     mountainMask = mask * mask * (3.0 - 2.0 * mask);
                     if (mountainMask <= 0.0)
                     {
-                        height -= layer.Height * weights[layerIndex];
+                        height -= layer.Height * layerWeight;
                         continue;
                     }
                 }
@@ -1769,7 +1855,7 @@ namespace
                     }
                     displacement = (step + transition) / layer.TerraceSteps * 2.0 - 1.0;
                 }
-                height += displacement * layer.Height * weights[layerIndex];
+                height += displacement * layer.Height * layerWeight;
             }
             return height;
         }
@@ -1872,12 +1958,8 @@ namespace
             }
             const QuadSphereBiomeWeights biome = BiomeWeights(direction, settings);
             const double beach = BeachWeight(height, settings);
-            double biomeWeight = 0.0;
-            for (int32 i = 1; i < 8; i++)
-                if (((int32)config.Biomes & QuadSphereBiomeFlag(i)) != 0)
-                    biomeWeight += biome.Layers[i] / 255.0 * (1.0 - beach);
-            if (((int32)config.Biomes & (int32)QuadSpherePrefabBiomes::Beach) != 0)
-                biomeWeight += beach;
+            const double biomeBeach = BeachBiomeWeight(height, beach, settings);
+            const double biomeWeight = PlacementBiomeWeight(biome, biomeBeach, settings, config.Biomes);
             if (biomeWeight <= 0.0)
                 return false;
 
@@ -1969,8 +2051,9 @@ namespace
                     QuadSphereBiomeWeights baseBiome;
                     double height = TerrainElevation(direction, settings, &baseBiome);
                     const double beach = BeachWeight(height, settings);
+                    const double biomeBeach = BeachBiomeWeight(height, beach, settings);
                     height = FlattenBeach(height, beach, settings);
-                    const QuadSphereBiomeWeights biome = ApplyBrushBiomes(direction, height, ApplyBeachWeight(baseBiome, beach), settings);
+                    const QuadSphereBiomeWeights biome = ApplyBrushBiomes(direction, height, ApplyMaterialBeachWeight(baseBiome, biomeBeach, settings), settings);
                     Color32 color(0, 0, 0, 0);
                     if (hasPaint)
                     {
@@ -2176,7 +2259,7 @@ namespace
         QuadSpherePrefabBiomes Biomes;
         QuadSphereFoliageHemisphere Hemisphere;
         QuadSphereFoliageNoiseType NoiseType;
-        bool AlignToGroundNormal, SmoothSlope;
+        bool AlignToGroundNormal, RandomOrientation, SmoothSlope;
         float Probability, NoiseFrequency, NoiseDensityStrength, NoiseScaleStrength;
         float MinSlope, MaxSlope, MinTemperature, MaxTemperature, MinScale, MaxScale;
         int32 NoiseOctaves, NoiseSeedOffset;
@@ -2184,7 +2267,7 @@ namespace
 
         explicit QuadSphereFoliagePlacementConfig(const QuadSphereFoliageConfig& config)
             : Biomes(config.Biomes), Hemisphere(config.Hemisphere), NoiseType(config.NoiseType)
-            , AlignToGroundNormal(config.AlignToGroundNormal), SmoothSlope(config.SmoothSlope)
+            , AlignToGroundNormal(config.AlignToGroundNormal), RandomOrientation(config.RandomOrientation), SmoothSlope(config.SmoothSlope)
             , Probability(config.Probability), NoiseFrequency(config.NoiseFrequency)
             , NoiseDensityStrength(config.NoiseDensityStrength), NoiseScaleStrength(config.NoiseScaleStrength)
             , MinSlope(config.MinSlope), MaxSlope(config.MaxSlope)
@@ -2255,6 +2338,34 @@ namespace
     };
 }
 
+#if FLAX_TESTS
+FLAXENGINE_API void QuadSphereTestMaterialWeights(double height, double beachWidth, float smoothing, const byte* layers,
+                                                  const bool* continuing, byte* material, double* placement, double& flattened)
+{
+    QuadSphereTerrainSnapshot settings;
+    settings.Radius = 100.0;
+    settings.WaterHeight = 100.0;
+    settings.BeachWidth = beachWidth;
+    settings.BeachSmoothing = smoothing;
+    QuadSphereBiomeWeights biome;
+    for (int32 i = 1; i < 8; i++)
+    {
+        biome.Layers[i] = layers[i];
+        settings.BiomeLayers[i].ContinueMaterialBelowSeaLevel = continuing[i];
+    }
+    const double beach = QuadSphereTerrainGeometry::BeachWeight(height, settings);
+    const double biomeBeach = QuadSphereTerrainGeometry::BeachBiomeWeight(height, beach, settings);
+    const QuadSphereBiomeWeights weighted = QuadSphereTerrainGeometry::ApplyMaterialBeachWeight(biome, biomeBeach, settings);
+    for (int32 i = 0; i < 8; i++)
+    {
+        material[i] = weighted.Layers[i];
+        placement[i] = QuadSphereTerrainGeometry::PlacementBiomeWeight(biome, biomeBeach, settings,
+            (QuadSpherePrefabBiomes)QuadSphereBiomeFlag(i));
+    }
+    flattened = QuadSphereTerrainGeometry::FlattenBeach(height, beach, settings);
+}
+#endif
+
 class QuadSphereRuntime
 {
     using PatchMap = Dictionary<QuadSpherePatchKey, QuadSpherePatchResources*>;
@@ -2301,6 +2412,10 @@ class QuadSphereRuntime
     bool _generating = false;
     bool _brushUpdate = false;
     bool _prefabBrushesDirty = false;
+    bool _prefabPlacementFailed = false;
+    bool _prefabUpdatePending = true;
+    bool _prefabTargetUsed = false;
+    Vector3 _prefabTarget = Vector3::Zero;
     bool _rebuildRequested = false;
     bool _invalidPrefabTransform = false;
     bool _foliageSurfaceErrorLogged = false;
@@ -2369,7 +2484,7 @@ class QuadSphereRuntime
         double result = 0.0;
         for (const auto& config : _prefabConfigs)
         {
-            if (config.SingleInstance)
+            if (config.SingleInstance || config.Density == 0.0f || config.Probability == 0.0f)
                 continue;
             const double distance = config.SpawnDistance;
             if (std::isfinite(distance) && distance > result)
@@ -2410,6 +2525,8 @@ class QuadSphereRuntime
     {
         if (auto* instance = candidate.Instance.Get())
         {
+            if (auto* owner = _owner.Get())
+                owner->NavigationGeometryChanging();
             if (candidate.NotifyDespawn)
             {
                 candidate.NotifyDespawn = false;
@@ -2534,10 +2651,12 @@ class QuadSphereRuntime
     {
         PROFILE_CPU_NAMED("QuadSphere.Prefabs.Spawn");
         candidate.SpawnAttempted = true;
+        candidate.SpawnFailed = false;
         bool allowSpawn = true;
         actor.PrefabSpawning(candidate.PlacementId, allowSpawn);
         if (!allowSpawn || _stopping || _rebuildRequested)
             return false;
+        candidate.SpawnFailed = true;
         const Transform& transform = actor.GetTransform();
         const Vector3 position = transform.LocalToWorld(candidate.Surface);
         Vector3 up = position - transform.LocalToWorld(Vector3::Zero);
@@ -2554,6 +2673,7 @@ class QuadSphereRuntime
         Quaternion::RotationAxis(Float3(up), candidate.Yaw, yaw);
         forward = Float3::Transform(forward, yaw);
         const Quaternion rotation = Quaternion::LookRotation(forward, Float3(up));
+        actor.NavigationGeometryChanging();
         Actor* instance = PrefabManager::SpawnPrefab(prefab, (Actor*)nullptr);
         if (!instance)
         {
@@ -2607,6 +2727,7 @@ class QuadSphereRuntime
             DestroyPrefab(candidate);
             return false;
         }
+        candidate.SpawnFailed = false;
         return true;
     }
 
@@ -2646,7 +2767,10 @@ class QuadSphereRuntime
                     if (candidate.InstanceId != Guid::Empty)
                         DestroyPrefab(candidate);
                     if (candidate.SpawnAttempted && !PrefabInRange(transform.LocalToWorld(candidate.Surface), target, distance))
+                    {
                         candidate.SpawnAttempted = false;
+                        candidate.SpawnFailed = false;
+                    }
                 }
             }
         }
@@ -2707,6 +2831,7 @@ class QuadSphereRuntime
             ? QuadSphereTerrainGeometry::TerrainElevation(direction, terrain, allApplicableBiomes ? nullptr : &biome)
             : 0.0;
         double beach = QuadSphereTerrainGeometry::BeachWeight(height, terrain);
+        double biomeBeach = QuadSphereTerrainGeometry::BeachBiomeWeight(height, beach, terrain);
         double baseHeight = QuadSphereTerrainGeometry::FlattenBeach(height, beach, terrain);
         double removal = 0.0;
         if (!terrain.SimpleSphere && terrain.FoliageRemovalBrushes.HasItems())
@@ -2738,21 +2863,25 @@ class QuadSphereRuntime
             {
                 height = QuadSphereTerrainGeometry::TerrainElevation(direction, terrain, &biome);
                 beach = QuadSphereTerrainGeometry::BeachWeight(height, terrain);
+                biomeBeach = QuadSphereTerrainGeometry::BeachBiomeWeight(height, beach, terrain);
                 baseHeight = QuadSphereTerrainGeometry::FlattenBeach(height, beach, terrain);
             }
             else if (!needsTerrainHeight || allApplicableBiomes)
                 biome = QuadSphereTerrainGeometry::BiomeWeights(direction, terrain);
             bool overridden = false;
             const QuadSphereBiomeWeights weighted = QuadSphereTerrainGeometry::ApplyBrushBiomes(direction, baseHeight,
-                QuadSphereTerrainGeometry::ApplyBeachWeight(biome, beach), terrain, &overridden);
-            biomeWeight = 0.0;
-            for (int32 i = 1; i < 8; i++)
+                QuadSphereTerrainGeometry::ApplyMaterialBeachWeight(biome, biomeBeach, terrain), terrain, &overridden);
+            if (overridden)
             {
-                if (((int32)config.Biomes & QuadSphereBiomeFlag(i)) != 0)
-                    biomeWeight += (overridden ? weighted.Layers[i] : biome.Layers[i]) / 255.0 * (overridden ? 1.0 : 1.0 - beach);
+                biomeWeight = 0.0;
+                for (int32 i = 1; i < 8; i++)
+                    if (((int32)config.Biomes & QuadSphereBiomeFlag(i)) != 0)
+                        biomeWeight += weighted.Layers[i] / 255.0;
+                if (((int32)config.Biomes & (int32)QuadSpherePrefabBiomes::Beach) != 0)
+                    biomeWeight += weighted.Layers[0] / 255.0;
             }
-            if (((int32)config.Biomes & (int32)QuadSpherePrefabBiomes::Beach) != 0)
-                biomeWeight += overridden ? weighted.Layers[0] / 255.0 : beach;
+            else
+                biomeWeight = QuadSphereTerrainGeometry::PlacementBiomeWeight(biome, biomeBeach, terrain, config.Biomes);
             biomeWeightComputed = true;
         };
         // Recompute near a threshold to preserve the original floating-point acceptance decisions.
@@ -2789,13 +2918,28 @@ class QuadSphereRuntime
             value += (scaleNoise - value) * Math::Clamp(config.NoiseScaleStrength, 0.0f, 1.0f);
         }
         const float scale = config.MinScale + (config.MaxScale - config.MinScale) * value;
-        const Vector3 up = config.AlignToGroundNormal ? Vector3(normal) : Vector3::Normalize(Vector3(surface));
-        const Vector3 reference = std::abs((double)up.Y) < 0.9 ? Vector3::UnitY : Vector3::UnitX;
-        Float3 forward(Vector3::Normalize(Vector3::Cross(reference, up)));
-        Quaternion yaw;
-        Quaternion::RotationAxis(Float3(up), (float)(QuadSphereTerrainGeometry::PlacementRandom(seed, cell, entry, attempt, 5) * 2.0 * pi), yaw);
-        forward = Float3::Transform(forward, yaw);
-        placement = Transform(Vector3(surface), Quaternion::LookRotation(forward, Float3(up)), Float3(scale));
+        Quaternion rotation;
+        if (config.RandomOrientation)
+        {
+            // Uniformly sample unit quaternions using independent deterministic placement channels.
+            const double u = QuadSphereTerrainGeometry::PlacementRandom(seed, cell, entry, attempt, 8);
+            const double a = QuadSphereTerrainGeometry::PlacementRandom(seed, cell, entry, attempt, 9) * 2.0 * pi;
+            const double b = QuadSphereTerrainGeometry::PlacementRandom(seed, cell, entry, attempt, 10) * 2.0 * pi;
+            const double r1 = std::sqrt(1.0 - u), r2 = std::sqrt(u);
+            rotation = Quaternion((float)(r1 * std::sin(a)), (float)(r1 * std::cos(a)),
+                                  (float)(r2 * std::sin(b)), (float)(r2 * std::cos(b)));
+        }
+        else
+        {
+            const Vector3 up = config.AlignToGroundNormal ? Vector3(normal) : Vector3::Normalize(Vector3(surface));
+            const Vector3 reference = std::abs((double)up.Y) < 0.9 ? Vector3::UnitY : Vector3::UnitX;
+            Float3 forward(Vector3::Normalize(Vector3::Cross(reference, up)));
+            Quaternion yaw;
+            Quaternion::RotationAxis(Float3(up), (float)(QuadSphereTerrainGeometry::PlacementRandom(seed, cell, entry, attempt, 5) * 2.0 * pi), yaw);
+            forward = Float3::Transform(forward, yaw);
+            rotation = Quaternion::LookRotation(forward, Float3(up));
+        }
+        placement = Transform(Vector3(surface), rotation, Float3(scale));
         return true;
     }
 
@@ -3313,14 +3457,34 @@ class QuadSphereRuntime
             const double collisionDistance = config.CollisionDistance == -1.0 ? actor.FoliageCollisionDistance : config.CollisionDistance;
             if (limit == 0 || !std::isfinite(spawnDistance) || !std::isfinite(collisionDistance) || spawnDistance <= 0.0 || collisionDistance <= 0.0)
                 continue;
-            if (config.CollisionSize.IsNanOrInfinity() || config.CollisionOffset.IsNanOrInfinity())
+            if (auto* collision = config.CollisionData.Get())
             {
-                if (_invalidFoliageColliders.Add(pair.Key.Entry))
-                    LOG(Warning, "Quad sphere foliage entry {0} has a non-finite collision box size or offset.", pair.Key.Entry);
-                continue;
+                if (collision->LastLoadFailed())
+                {
+                    if (_invalidFoliageColliders.Add(pair.Key.Entry))
+                        LOG(Error, "Failed to load collision data {0} for quad sphere foliage entry {1}.", collision->GetID(), pair.Key.Entry);
+                    continue;
+                }
+                if (!collision->IsLoaded())
+                    continue;
+                if (collision->GetOptions().Type != CollisionDataType::ConvexMesh && collision->GetOptions().Type != CollisionDataType::TriangleMesh)
+                {
+                    if (_invalidFoliageColliders.Add(pair.Key.Entry))
+                        LOG(Error, "Quad sphere foliage entry {0} has collision data without a convex or triangle mesh.", pair.Key.Entry);
+                    continue;
+                }
             }
-            if (config.CollisionSize.X <= 0.0f || config.CollisionSize.Y <= 0.0f || config.CollisionSize.Z <= 0.0f)
-                continue;
+            else
+            {
+                if (config.CollisionSize.IsNanOrInfinity() || config.CollisionOffset.IsNanOrInfinity())
+                {
+                    if (_invalidFoliageColliders.Add(pair.Key.Entry))
+                        LOG(Warning, "Quad sphere foliage entry {0} has a non-finite collision box size or offset.", pair.Key.Entry);
+                    continue;
+                }
+                if (config.CollisionSize.X <= 0.0f || config.CollisionSize.Y <= 0.0f || config.CollisionSize.Z <= 0.0f)
+                    continue;
+            }
             const double distanceLimit = Math::Min(collisionDistance, spawnDistance);
             const int32 face = pair.Key.Cell / (_foliageDivisions * _foliageDivisions);
             const int32 y = pair.Key.Cell / _foliageDivisions % _foliageDivisions, x = pair.Key.Cell % _foliageDivisions;
@@ -3376,20 +3540,33 @@ class QuadSphereRuntime
             {
                 if (_foliageColliders.ContainsKey(candidate.Key))
                     continue;
+                const auto& config = _foliageConfigs[candidate.Key.Cell.Entry];
+                const bool isMesh = config.CollisionData.Get() != nullptr;
                 QuadSphereFoliageCollider* item = nullptr;
-                while (!_foliageColliderPool.IsEmpty() && !item)
+                for (int32 i = _foliageColliderPool.Count() - 1; i >= 0; i--)
                 {
-                    auto* pooled = _foliageColliderPool.Pop();
-                    if (pooled->Actor.Get())
-                        item = pooled;
-                    else
+                    auto* pooled = _foliageColliderPool[i];
+                    if (!pooled->Actor.Get())
+                    {
+                        _foliageColliderPool.RemoveAt(i);
                         Delete(pooled);
+                    }
+                    else if (pooled->IsMesh == isMesh)
+                    {
+                        _foliageColliderPool.RemoveAt(i);
+                        item = pooled;
+                        break;
+                    }
                 }
                 const bool create = !item;
                 if (create)
                 {
                     item = New<QuadSphereFoliageCollider>();
-                    item->Actor = New<BoxCollider>();
+                    item->IsMesh = isMesh;
+                    if (isMesh)
+                        item->Actor = New<MeshCollider>();
+                    else
+                        item->Actor = New<BoxCollider>();
                 }
                 _foliageColliders.Add(candidate.Key, item);
                 auto* collider = item->Actor.Get();
@@ -3407,8 +3584,10 @@ class QuadSphereRuntime
                         return;
                     }
                 }
-                const auto& config = _foliageConfigs[candidate.Key.Cell.Entry];
-                collider->SetSize(config.CollisionSize);
+                if (isMesh)
+                    static_cast<MeshCollider*>(collider)->CollisionData = config.CollisionData.Get();
+                else
+                    static_cast<BoxCollider*>(collider)->SetSize(config.CollisionSize);
                 if (_stopping || _rebuildRequested || !item->Actor.Get())
                 {
                     _foliageColliders.Remove(candidate.Key);
@@ -3418,7 +3597,7 @@ class QuadSphereRuntime
                     return;
                 }
                 const Transform& placement = candidate.Placement;
-                collider->SetLocalTransform(Transform(placement.LocalToWorld(Vector3(config.CollisionOffset)), placement.Orientation, placement.Scale));
+                collider->SetLocalTransform(isMesh ? placement : Transform(placement.LocalToWorld(Vector3(config.CollisionOffset)), placement.Orientation, placement.Scale));
                 if (_stopping || _rebuildRequested || !item->Actor.Get())
                 {
                     _foliageColliders.Remove(candidate.Key);
@@ -3698,6 +3877,7 @@ class QuadSphereRuntime
             if (!prefab || prefab->LastLoadFailed() || !QuadSphereTerrainGeometry::ValidPrefabConfig(config))
             {
                 LOG(Error, "Single-instance quad sphere prefab '{0}' has a missing or failed prefab asset or invalid placement settings.", config.Name);
+                _prefabPlacementFailed = true;
                 CancelPrefabJobs(single.Jobs);
                 single.Finished = true;
                 continue;
@@ -3734,6 +3914,7 @@ class QuadSphereRuntime
             if (!single.Finished && single.Attempt >= config.SingleInstanceMaxAttempts)
             {
                 LOG(Error, "Single-instance quad sphere prefab '{0}' found no eligible location in {1} attempts.", config.Name, config.SingleInstanceMaxAttempts);
+                _prefabPlacementFailed = true;
                 single.Finished = true;
             }
             earlierPending = !single.Finished;
@@ -3787,10 +3968,14 @@ class QuadSphereRuntime
     {
         PROFILE_CPU_NAMED("QuadSphere.Prefabs.Update");
         PrefabOperationScope scope(_prefabOperationDepth);
+        _prefabUpdatePending = true;
+        _prefabTargetUsed = false;
         Vector3 target;
         if (!GetPrefabTarget(target))
         {
             ClearPrefabs();
+            if (MaxPrefabSpawnDistance() <= 0.0)
+                _prefabUpdatePending = false;
             return false;
         }
         CleanupPrefabDistances(actor);
@@ -3891,6 +4076,7 @@ class QuadSphereRuntime
                     if (!std::isfinite(expected) || expected > (double)MAX_int32 - 1.0)
                     {
                         LOG(Warning, "Quad sphere prefab density produces too many attempts for base chunk {0}.", root);
+                        _prefabPlacementFailed = true;
                         chunk.Entry++;
                         continue;
                     }
@@ -3951,20 +4137,32 @@ class QuadSphereRuntime
             if (spawnBudget == 0 || HasPendingPrefabPlacement(chunk))
                 break;
         }
+        bool pending = false;
         for (const auto& pair : _prefabChunks)
         {
             const auto& chunk = *pair.Value;
             if (chunk.Entry < _prefabConfigs.Count())
-                return true;
+            {
+                pending = true;
+                break;
+            }
             for (const auto& candidate : chunk.Candidates)
             {
                 auto* prefab = _prefabConfigs[candidate.Entry].Prefab.Get();
                 if (!candidate.Instance.Get() && !candidate.SpawnAttempted && prefab && !prefab->LastLoadFailed() &&
                     PrefabInRange(transform.LocalToWorld(candidate.Surface), target, _prefabConfigs[candidate.Entry].SpawnDistance))
-                    return true;
+                {
+                    pending = true;
+                    break;
+                }
             }
+            if (pending)
+                break;
         }
-        return false;
+        _prefabTarget = target;
+        _prefabTargetUsed = true;
+        _prefabUpdatePending = pending;
+        return pending;
     }
 
     static bool TryGetTargetPosition(const QuadSphereActor& actor, Vector3& position)
@@ -4409,6 +4607,7 @@ class QuadSphereRuntime
                 return;
             }
         }
+        actor.NavigationGeometryChanging();
         for (auto& pair : _staged)
         {
             pair.Value->Renderer->SetIsActive(true);
@@ -4488,6 +4687,9 @@ class QuadSphereRuntime
                 _prefabSnapshot = prefabSnapshot;
             }
             _failedPrefabAssets.Clear();
+            _prefabPlacementFailed = false;
+            _prefabUpdatePending = true;
+            _prefabTargetUsed = false;
             for (int32 i = 0; i < _prefabConfigs.Count(); i++)
                 if (!_prefabConfigs[i].SingleInstance && _prefabConfigs[i].Prefab.Get() && _prefabConfigs[i].Density != 0.0f && _prefabConfigs[i].Probability != 0.0f &&
                     !QuadSphereTerrainGeometry::ValidPrefabConfig(_prefabConfigs[i]))
@@ -4689,12 +4891,157 @@ public:
         _committedCollision = false;
     }
 
-    static bool HasCollision(const QuadSpherePatchResources& patch)
+    static bool HasCollision(const QuadSphereActor& actor, const QuadSpherePatchResources& patch)
     {
         auto* collider = patch.Collider.Get();
         auto* collision = patch.Collision.Get();
-        return patch.CollisionAssigned && collider && collider->IsActiveInHierarchy() && collision &&
-            collision->IsLoaded() && collider->CollisionData.Get() == collision;
+        return patch.CollisionAssigned && collider && collider->IsActiveInHierarchy() && !collider->GetIsTrigger() && collision &&
+            collision->IsLoaded() && collider->CollisionData.Get() == collision &&
+            actor.GetPhysicsScene() && collider->GetPhysicsScene() == actor.GetPhysicsScene() && collider->GetPhysicsShape() &&
+            collider->HasStaticPhysicsActor();
+    }
+
+    bool IsPrefabNavigationCurrent(const QuadSphereActor& actor, const Vector3& target, bool usesTarget) const
+    {
+        if (!Engine::IsPlayMode() || !actor.IsActiveInHierarchy() || !_snapshot || _stopping || _initialRebuild ||
+            _rebuildRequested || (_inFlight && (_replaceAll || _brushUpdate)) ||
+            (_prefabBrushesDirty && !_snapshot->SimpleSphere) ||
+            _prefabPlacementFailed || _prefabUpdatePending || usesTarget != _prefabTargetUsed)
+            return false;
+        if (!usesTarget)
+            return MaxPrefabSpawnDistance() <= 0.0;
+        Vector3 current;
+        return GetPrefabTarget(current) && current == target && current == _prefabTarget;
+    }
+
+    QuadSpherePrefabNavigationStatus CheckPrefabNavigationReadiness(const QuadSphereActor& actor, uint32 layerMask,
+        int32 maxWork, Vector3& target, bool& usesTarget, Guid& failedActor) const
+    {
+        using Result = QuadSpherePrefabNavigationStatus;
+        failedActor = Guid::Empty;
+        if (!IsInMainThread())
+            return Result::WrongThread;
+        if (layerMask == 0 || maxWork <= 0)
+            return Result::InvalidInput;
+        auto* scene = actor.GetPhysicsScene();
+        if (!Engine::IsPlayMode() || !actor.IsActiveInHierarchy() || !scene || !scene->GetPhysicsScene() || scene->IsDuringSimulation())
+            return Result::Unavailable;
+        if (!_snapshot || _stopping || _initialRebuild || _rebuildRequested || (_inFlight && (_replaceAll || _brushUpdate)))
+            return Result::Pending;
+        if (_prefabPlacementFailed)
+            return Result::PlacementFailed;
+
+        int32 work = 0;
+        for (const auto& config : _prefabConfigs)
+        {
+            if (work == maxWork)
+                return Result::WorkLimitExceeded;
+            work++;
+            if (!config.SingleInstance && (config.Density == 0.0f || config.Probability == 0.0f || config.SpawnDistance == 0.0))
+                continue;
+            auto* prefab = config.Prefab.Get();
+            if (!prefab || prefab->LastLoadFailed() || !QuadSphereTerrainGeometry::ValidPrefabConfig(config))
+                return Result::PlacementFailed;
+            if (!prefab->IsLoaded())
+                return Result::Pending;
+        }
+        const bool currentUsesTarget = MaxPrefabSpawnDistance() > 0.0;
+        Vector3 currentTarget = Vector3::Zero;
+        if (currentUsesTarget && !GetPrefabTarget(currentTarget))
+            return Result::Unavailable;
+        if (!IsPrefabNavigationCurrent(actor, currentTarget, currentUsesTarget))
+            return Result::Pending;
+
+        Array<Actor*> roots;
+        for (const auto& single : _singlePrefabs)
+        {
+            if (work == maxWork)
+                return Result::WorkLimitExceeded;
+            work++;
+            if (!single.Finished)
+                return Result::Pending;
+            if (single.Candidate.SpawnFailed)
+                return Result::PlacementFailed;
+            if (auto* instance = single.Candidate.Instance.Get())
+                roots.Add(instance);
+        }
+        for (const auto& pair : _prefabChunks)
+        {
+            if (work == maxWork)
+                return Result::WorkLimitExceeded;
+            work++;
+            for (const auto& candidate : pair.Value->Candidates)
+            {
+                if (work == maxWork)
+                    return Result::WorkLimitExceeded;
+                work++;
+                if (candidate.SpawnFailed && currentUsesTarget && PrefabInRange(
+                    actor.GetTransform().LocalToWorld(candidate.Surface), currentTarget, _prefabConfigs[candidate.Entry].SpawnDistance))
+                    return Result::PlacementFailed;
+                if (auto* instance = candidate.Instance.Get())
+                    roots.Add(instance);
+            }
+        }
+        while (roots.HasItems())
+        {
+            if (work == maxWork)
+                return Result::WorkLimitExceeded;
+            work++;
+            Actor* current = roots.Last();
+            roots.RemoveAt(roots.Count() - 1);
+            if (!current->IsActiveInHierarchy())
+                continue;
+            if (auto* physical = dynamic_cast<PhysicsColliderActor*>(current))
+            {
+                if ((layerMask & (1u << physical->GetLayer())) != 0)
+                {
+                    const auto failActor = [&](Result result)
+                    {
+                        failedActor = physical->GetID();
+                        return result;
+                    };
+                    auto* collider = dynamic_cast<Collider*>(physical);
+                    if (!collider)
+                        return failActor(Result::UnsupportedCollider);
+                    if (!collider->GetIsTrigger() || !collider->CanBeTrigger())
+                    {
+                        auto* box = dynamic_cast<BoxCollider*>(collider);
+                        auto* mesh = dynamic_cast<MeshCollider*>(collider);
+                        if (!box && !mesh)
+                            return failActor(Result::UnsupportedCollider);
+                        CollisionShape::Types expected = CollisionShape::Types::Box;
+                        if (mesh)
+                        {
+                            auto* data = mesh->CollisionData.Get();
+                            if (!data || data->LastLoadFailed())
+                                return failActor(Result::CollisionFailed);
+                            if (!data->IsLoaded())
+                                return failActor(Result::Pending);
+                            if (data->GetOptions().Type == CollisionDataType::TriangleMesh && data->GetTriangle())
+                                expected = CollisionShape::Types::TriangleMesh;
+                            else if (data->GetOptions().Type == CollisionDataType::ConvexMesh && data->GetConvex())
+                                expected = CollisionShape::Types::ConvexMesh;
+                            else
+                                return failActor(Result::CollisionFailed);
+                        }
+                        void* shape = collider->GetPhysicsShape();
+                        if (collider->GetPhysicsScene() != scene || !shape || !PhysicsBackend::GetShapeActor(shape))
+                            return failActor(Result::Pending);
+                        if (!collider->HasStaticPhysicsActor())
+                            return failActor(Result::UnsupportedCollider);
+                        if (PhysicsBackend::GetShapeType(shape) != expected)
+                            return failActor(Result::CollisionFailed);
+                    }
+                }
+            }
+            if (current->Children.Count() > maxWork - work - roots.Count())
+                return Result::WorkLimitExceeded;
+            for (Actor* child : current->Children)
+                roots.Add(child);
+        }
+        target = currentTarget;
+        usesTarget = currentUsesTarget;
+        return Result::Ready;
     }
 
     bool IsTerrainReady(const QuadSphereActor& actor) const
@@ -4703,7 +5050,7 @@ public:
             !_snapshot || !_committedCollision || _committed.IsEmpty())
             return false;
         for (const auto& pair : _committed)
-            if (!HasCollision(*pair.Value))
+            if (!HasCollision(actor, *pair.Value))
                 return false;
         return true;
     }
@@ -4748,7 +5095,7 @@ public:
             const int32 x = Math::Clamp((int32)((u + 1.0) * 0.5 * divisions), 0, divisions - 1);
             const int32 y = Math::Clamp((int32)((v + 1.0) * 0.5 * divisions), 0, divisions - 1);
             QuadSpherePatchResources* patch = nullptr;
-            if (_committed.TryGet(QuadSpherePatchKey{ face, level, x, y }, patch) && HasCollision(*patch))
+            if (_committed.TryGet(QuadSpherePatchKey{ face, level, x, y }, patch) && HasCollision(actor, *patch))
                 return true;
         }
         return false;
@@ -4951,6 +5298,7 @@ QuadSphereActor::~QuadSphereActor()
 {
     if (_runtime)
     {
+        NavigationGeometryChanging();
         Scripting::Update.Unbind<QuadSphereActor, &QuadSphereActor::UpdateTerrain>(this);
         auto* runtime = _runtime;
         _runtime = nullptr;
@@ -5007,6 +5355,7 @@ void QuadSphereActor::OnEndPlay()
     Scripting::Update.Unbind<QuadSphereActor, &QuadSphereActor::UpdateTerrain>(this);
     if (_runtime)
     {
+        NavigationGeometryChanging();
         auto* runtime = _runtime;
         _runtime = nullptr;
         runtime->Stop();
@@ -5035,6 +5384,21 @@ bool QuadSphereActor::GetIsTerrainReady() const
 bool QuadSphereActor::IsGroundReady(const Vector3& worldPosition) const
 {
     return _runtime && _runtime->IsGroundReady(*this, worldPosition);
+}
+
+QuadSpherePrefabNavigationStatus QuadSphereActor::CheckPrefabNavigationReadiness(uint32 layerMask, int32 maxWork,
+    Vector3& target, bool& usesTarget, Guid& failedActor) const
+{
+    failedActor = Guid::Empty;
+    if (!IsInMainThread())
+        return QuadSpherePrefabNavigationStatus::WrongThread;
+    return _runtime ? _runtime->CheckPrefabNavigationReadiness(*this, layerMask, maxWork, target, usesTarget, failedActor)
+                    : QuadSpherePrefabNavigationStatus::Unavailable;
+}
+
+bool QuadSphereActor::IsPrefabNavigationCurrent(const Vector3& target, bool usesTarget) const
+{
+    return IsInMainThread() && _runtime && _runtime->IsPrefabNavigationCurrent(*this, target, usesTarget);
 }
 
 bool QuadSphereActor::TryGetPrefabPlacementId(Actor* instance, String& placementId) const

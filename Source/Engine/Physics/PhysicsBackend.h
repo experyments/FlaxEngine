@@ -24,6 +24,9 @@ class IPhysicsActor;
 class PhysicalMaterial;
 class JsonAsset;
 class JsonAsset;
+enum class PhysicsShapeCaptureResult : uint8;
+enum class PhysicsShapeBoundsResult : uint8;
+struct PhysicsShapeOverlapHit;
 
 struct PhysicsJointDesc
 {
@@ -140,6 +143,12 @@ public:
     static bool CheckCapsule(void* scene, const Vector3& center, float radius, float height, const Quaternion& rotation, uint32 layerMask, bool hitTriggers);
     static bool CheckConvex(void* scene, const Vector3& center, const CollisionData* convexMesh, const Vector3& scale, const Quaternion& rotation, uint32 layerMask, bool hitTriggers);
     static bool OverlapBox(void* scene, const Vector3& center, const Vector3& halfExtents, Array<PhysicsColliderActor*, HeapAllocation>& results, const Quaternion& rotation, uint32 layerMask, bool hitTriggers);
+#if COMPILE_WITH_PHYSX
+    static bool OverlapBoxShapesBounded(void* scene, const Vector3& center, const Vector3& halfExtents, int32 maxHits, Array<PhysicsShapeOverlapHit>& results, uint32 layerMask, bool hitTriggers);
+    static PhysicsShapeCaptureResult CaptureShapeTriangles(void* scene, void* shape, const CollisionData* expectedMesh, const Vector3& origin, int32 maxVertices, int32 maxIndices, Array<Float3>& vertices, Array<int32>& indices);
+    static PhysicsShapeCaptureResult CaptureShapeTrianglesWithinBox(void* scene, void* shape, const CollisionData* expectedMesh, const Vector3& center, const Vector3& halfExtents, const Vector3& origin, int32 maxVertices, int32 maxIndices, Array<Float3>& vertices, Array<int32>& indices);
+    static PhysicsShapeBoundsResult TryGetShapeBounds(void* scene, void* shape, BoundingBox& bounds);
+#endif
     static bool OverlapSphere(void* scene, const Vector3& center, float radius, Array<PhysicsColliderActor*, HeapAllocation>& results, uint32 layerMask, bool hitTriggers);
     static bool OverlapCapsule(void* scene, const Vector3& center, float radius, float height, Array<PhysicsColliderActor*, HeapAllocation>& results, const Quaternion& rotation, uint32 layerMask, bool hitTriggers);
     static bool OverlapConvex(void* scene, const Vector3& center, const CollisionData* convexMesh, const Vector3& scale, Array<PhysicsColliderActor*, HeapAllocation>& results, const Quaternion& rotation, uint32 layerMask, bool hitTriggers);

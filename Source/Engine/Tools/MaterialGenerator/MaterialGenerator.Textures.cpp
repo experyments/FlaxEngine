@@ -231,7 +231,7 @@ void MaterialGenerator::ProcessGroupTextures(Box* box, Node* node, Value& value)
         const auto layer = GetRootLayer();
         if (layer && layer->Domain == MaterialDomain::Surface)
         {
-            const uint32 channel = node->Values.HasItems() ? Math::Min((uint32)node->Values[0], 3u) : 0u;
+            const uint32 channel = node->Values.HasItems() ? Math::Min((uint32)node->Values[0], 4u) : 0u;
             value = Value(VariantType::Float2, String::Format(TEXT("input.TexCoords[{}]"), channel));
         }
         else

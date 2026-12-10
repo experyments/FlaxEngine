@@ -4,6 +4,7 @@
 
 #include "Engine/Core/Math/Vector3.h"
 #include "Engine/Core/Math/Quaternion.h"
+#include "Engine/Core/Math/BoundingBox.h"
 #include "Engine/Core/Types/Span.h"
 #include "Engine/Scripting/ScriptingObject.h"
 #include "Types.h"
@@ -18,6 +19,49 @@ class CollisionData;
 #if WITH_VEHICLE
 class WheeledVehicle;
 #endif
+
+/// <summary>Outcome of a bounded native box overlap query.</summary>
+enum class PhysicsBoundedOverlapResult : uint8
+{
+    Success,
+    WrongThread,
+    InvalidScene,
+    UnsupportedBackend,
+    InvalidInput,
+    BudgetExceeded,
+};
+
+enum class PhysicsShapeCaptureResult : uint8
+{
+    Success,
+    WrongThread,
+    InvalidScene,
+    InvalidInput,
+    UnsupportedBackend,
+    UnsupportedShape,
+    GeometryUnavailable,
+    WorkLimitExceeded,
+    InvalidGeometry,
+};
+
+/// <summary>Outcome of an installed-shape world-bounds query.</summary>
+enum class PhysicsShapeBoundsResult : uint8
+{
+    Success,
+    WrongThread,
+    InvalidScene,
+    InvalidInput,
+    UnsupportedBackend,
+    ShapeUnavailable,
+    InvalidBounds,
+};
+
+/// <summary>One transient native shape and its associated actor, which may be null.</summary>
+struct PhysicsShapeOverlapHit
+{
+    void* Shape = nullptr;
+    PhysicsColliderActor* Actor = nullptr;
+};
 
 /// <summary>
 /// Physical simulation scene.
@@ -35,6 +79,16 @@ private:
 public:
     ~PhysicsScene();
 
+    /// <summary>Native notifications on the calling thread around simulation and origin changes.</summary>
+    /// <remarks>
+    /// Subscribers must not mutate this scene or subscriptions from these callbacks. The simulation
+    /// interval includes result collection and its callbacks. OriginChanging runs before the shift.
+    /// Unsubscribe before destroying the subscriber or the scene.
+    /// </remarks>
+    Delegate<> SimulationStarting;
+    Delegate<> SimulationFinished;
+    Delegate<> OriginChanging;
+
     /// <summary>
     /// Gets the name of the scene.
     /// </summary>
@@ -47,6 +101,10 @@ public:
     {
         return _scene;
     }
+
+    /// <summary>Whether this build provides a physics backend capable of scene queries.</summary>
+    /// <remarks>Custom physics backends are expected to implement scene queries. This does not indicate whether a particular scene is initialized.</remarks>
+    bool SupportsSceneQueries() const;
 
     /// <summary>
     /// Gets the automatic simulation feature that perform physics simulation after on fixed update by auto, otherwise user should do it.
@@ -134,6 +192,15 @@ public:
     API_FUNCTION() void CollectResults();
 
 public:
+    /// <summary>Gets padded world-space bounds of an installed native shape.</summary>
+    /// <remarks>
+    /// Main thread only, outside simulation, with no concurrent scene or asset mutation. The transient
+    /// shape pointer must remain valid during this call. Bounds reflect the installed actor and shape
+    /// poses, including collider offsets and mesh scale, not Actor bounds. Non-PhysX backends are
+    /// unsupported. Output is unchanged on failure; callers must treat failures as unknown bounds.
+    /// </remarks>
+    PhysicsShapeBoundsResult TryGetShapeBounds(void* shape, BoundingBox& bounds) const;
+
     // EnTT projectile integration (native C++; the engine does not own or modify the registry):
     // - During a fixed step, gather motion from the registry into reusable query and entt::entity arrays.
     //   Append an entity only when appending its query, so results[i] belongs to entities[i].
@@ -186,6 +253,66 @@ public:
     /// <param name="results">Caller-owned output with exactly the same length as queries.</param>
     /// <returns>True if the batch was processed; false on a scene, thread, simulation, or span error (results unchanged).</returns>
     bool SphereCastBatch(Span<const PhysicsBatchSphereCast> queries, Span<PhysicsBatchQueryResult> results);
+
+    /// <summary>Collects all matching physics shapes in an axis-aligned box, up to a caller-supplied limit.</summary>
+    /// <remarks>
+    /// Main thread only, outside simulation, with no concurrent scene changes. maxHits must be positive
+    /// and bounds shape hits, not unique actors; one actor may appear multiple times. A shape with no
+    /// associated PhysicsColliderActor is returned as null. On Success results is replaced, including
+    /// with an empty array when nothing overlaps. On any failure results is unchanged; BudgetExceeded
+    /// means at least one additional matching shape exists, not that the returned subset is complete.
+    /// The caller must keep returned actors alive and must not retain them across scene changes.
+    /// The limit bounds stored hits, not the physics broad-phase traversal or total query time.
+    ///
+    /// This reports only shapes currently present in physics, not unloaded or uncooked geometry or
+    /// solid interiors represented by triangle surfaces. PhysX is supported; other backends return
+    /// UnsupportedBackend. Filtering follows OverlapBox, including trigger and layer behavior.
+    /// </remarks>
+    PhysicsBoundedOverlapResult OverlapBoxBounded(const Vector3& center, const Vector3& halfExtents,
+        int32 maxHits, Array<PhysicsColliderActor*, HeapAllocation>& results,
+        uint32 layerMask = MAX_uint32, bool hitTriggers = true);
+
+    /// <summary>Collects the native shape and actor for each bounded box overlap hit.</summary>
+    /// <remarks>
+    /// Has the same limits, threading and failure behavior as OverlapBoxBounded. Both pointers are
+    /// transient and must remain live when used; shape pointers must not be sent to workers or retained
+    /// across scene changes. Results can contain multiple shapes associated with the same actor.
+    /// </remarks>
+    PhysicsBoundedOverlapResult OverlapBoxShapesBounded(const Vector3& center, const Vector3& halfExtents,
+        int32 maxHits, Array<PhysicsShapeOverlapHit>& results, uint32 layerMask = MAX_uint32, bool hitTriggers = true);
+
+    /// <summary>Copies an installed box or mesh shape to origin-relative world-axis triangles.</summary>
+    /// <remarks>
+    /// Main thread only, outside simulation, with no concurrent scene or asset changes. shape must be
+    /// a live native shape attached to this scene for the entire call. For a mesh, expectedMesh must
+    /// be its loaded CollisionData and must still match the installed physics mesh; for a box it must
+    /// be null. Other shapes and non-PhysX backends are unsupported. Vertices are float offsets from
+    /// origin, not absolute world positions. The actual physics pose and scale are used, including
+    /// collider center, rigid-body attachment and reflected triangle meshes. Float rounding remains;
+    /// consumers must account for its effects and for their own rasterization tolerances.
+    ///
+    /// maxVertices and maxIndices are positive and bound extraction before the mesh is copied.
+    /// On failure both outputs are unchanged. This does not certify streaming completeness, walkability,
+    /// solid interiors, or future scene state. Do not retain native shape pointers across scene changes.
+    /// </remarks>
+    PhysicsShapeCaptureResult CaptureShapeTriangles(void* shape, const CollisionData* expectedMesh,
+        const Vector3& origin, int32 maxVertices, int32 maxIndices,
+        Array<Float3>& vertices, Array<int32>& indices);
+
+    /// <summary>Copies installed triangles touching a physics-space box, or the whole non-triangle shape.</summary>
+    /// <remarks>
+    /// Has the threading, lifetime, identity and output guarantees of CaptureShapeTriangles. For a
+    /// triangle mesh, PhysX selects touching faces; each selected face is copied whole, with shared
+    /// vertices deduplicated. center and halfExtents describe a world-axis box and must be representable
+    /// in scene-relative physics floats. Selection and vertex conversion are approximate. Include a
+    /// conservative margin for query, rasterization, agent clearance and floating-point errors, and
+    /// certify readiness for the full selected box. This is not a solid-interior or coverage test.
+    /// On non-triangle shapes this uses the existing whole-shape extraction. maxIndices also limits
+    /// the temporary face list. Exceeding either output budget fails without changing the outputs.
+    /// </remarks>
+    PhysicsShapeCaptureResult CaptureShapeTrianglesWithinBox(void* shape, const CollisionData* expectedMesh,
+        const Vector3& center, const Vector3& halfExtents, const Vector3& origin,
+        int32 maxVertices, int32 maxIndices, Array<Float3>& vertices, Array<int32>& indices);
 
     /// <summary>
     /// Performs a line between two points in the scene.

@@ -10,6 +10,7 @@
 #include "Engine/Physics/Physics.h"
 #include "Engine/Physics/PhysicsScene.h"
 #include "Engine/Physics/PhysicsBackend.h"
+#include "Engine/Physics/Actors/PhysicsGeometryChangeScope.h"
 #include "Engine/Physics/CollisionCooking.h"
 #include "Engine/Level/Scene/Scene.h"
 #include "Engine/Level/Level.h"
@@ -160,6 +161,7 @@ void TerrainPatch::UpdateTransform()
     // Update physics
     if (_physicsActor)
     {
+        PhysicsGeometryChangeScope change(_terrain);
         const Transform& terrainTransform = _terrain->_transform;
         PhysicsBackend::SetRigidActorPose(_physicsActor, terrainTransform.LocalToWorld(_offset), terrainTransform.Orientation);
     }
@@ -1961,6 +1963,7 @@ void TerrainPatch::SaveSplatData(int32 index)
 bool TerrainPatch::UpdateCollision()
 {
     PROFILE_CPU();
+    PhysicsGeometryChangeScope change(_terrain);
     ScopeLock lock(_collisionLocker);
 
     // Update collision
@@ -2095,6 +2098,7 @@ void TerrainPatch::ClosestPoint(const Vector3& position, Vector3& result) const
 
 void TerrainPatch::UpdatePostManualDeserialization()
 {
+    PhysicsGeometryChangeScope change(_terrain);
     // Update data
     for (int32 chunkIndex = 0; chunkIndex < Terrain::ChunksCount; chunkIndex++)
     {
@@ -2140,6 +2144,7 @@ void TerrainPatch::UpdatePostManualDeserialization()
 void TerrainPatch::CreateCollision()
 {
     PROFILE_CPU();
+    PhysicsGeometryChangeScope change(_terrain);
     PROFILE_MEM(LevelTerrain);
     ASSERT(!HasCollision());
     if (CreateHeightField())
@@ -2208,6 +2213,7 @@ bool TerrainPatch::CreateHeightField()
 void TerrainPatch::UpdateCollisionScale() const
 {
     PROFILE_CPU();
+    PhysicsGeometryChangeScope change(_terrain);
     ASSERT(HasCollision());
 
     // Create geometry
@@ -2226,6 +2232,7 @@ void TerrainPatch::UpdateCollisionScale() const
 void TerrainPatch::DestroyCollision()
 {
     PROFILE_CPU();
+    PhysicsGeometryChangeScope change(_terrain);
     ScopeLock lock(_collisionLocker);
     ASSERT(HasCollision());
 

@@ -6,9 +6,24 @@
 #include "Engine/Core/Math/Color.h"
 #include "Engine/Core/Types/String.h"
 #include "Engine/Level/Prefabs/Prefab.h"
+#include "Engine/Physics/CollisionData.h"
 #include "Engine/Scripting/ScriptingObjectReference.h"
 
 class QuadSphereRuntime;
+
+/// <summary>Readiness of the quad-sphere's currently streamed prefab collision.</summary>
+enum class QuadSpherePrefabNavigationStatus : uint8
+{
+    Ready,
+    Pending,
+    Unavailable,
+    PlacementFailed,
+    CollisionFailed,
+    UnsupportedCollider,
+    WorkLimitExceeded,
+    InvalidInput,
+    WrongThread,
+};
 
 /// <summary>Operation performed by a quad-sphere terrain brush.</summary>
 API_ENUM() enum class QuadSphereBrushMode
@@ -63,6 +78,8 @@ API_STRUCT() struct FLAXENGINE_API QuadSphereBiomeTerrainNoise : ISerializable
     API_FIELD() QuadSphereTerrainNoiseType Type = QuadSphereTerrainNoiseType::Value;
     /// <summary>Maximum absolute displacement in local units before biome blending. Negative values invert the noise; zero disables this layer.</summary>
     API_FIELD() float Height = 0.0f;
+    /// <summary>Continue this biome's terrain noise below sea level instead of fading it out above the water. Beach smoothing still applies to the combined terrain. Rebuild terrain after changing.</summary>
+    API_FIELD() bool ContinueBelowSeaLevel = false;
     /// <summary>Initial noise frequency on the unit sphere.</summary>
     API_FIELD(Attributes="Limit(0, 4096)") float Frequency = 4.0f;
     /// <summary>Number of octaves; frequency doubles and amplitude halves for each octave.</summary>
@@ -125,6 +142,8 @@ API_STRUCT() struct FLAXENGINE_API QuadSphereBiomeLayer : ISerializable
     API_FIELD(Attributes="Limit(0, 1, 0.01f)") float NoiseWarpStrength = 0.1f;
     /// <summary>Relative procedural distribution preference, not an area percentage: 1 is unchanged, values below 1 make the layer rarer, and 0 disables it procedurally. Biome brushes can still override it. Rebuild terrain after changing.</summary>
     API_FIELD(Attributes="Limit(0, 100, 0.01f)") float Weight = 1.0f;
+    /// <summary>Preserve this biome's material through the beach band and below water instead of replacing its weight with beach. Also affects biome-filtered placement. Independent of terrain noise; biome brushes can still override material weights. Has no effect when beach width is zero. Rebuild terrain after changing.</summary>
+    API_FIELD() bool ContinueMaterialBelowSeaLevel = false;
     /// <summary>Minimum preferred temperature, from 0 at the poles to 1 at the equator. Rebuild terrain after changing.</summary>
     API_FIELD(Attributes="Limit(0, 1, 0.01f)") float MinTemperature = 0.0f;
     /// <summary>Maximum preferred temperature, from 0 at the poles to 1 at the equator.</summary>
@@ -252,8 +271,10 @@ API_STRUCT() struct FLAXENGINE_API QuadSphereFoliageConfig : ISerializable
     API_FIELD() AssetReference<Model> Model;
     /// <summary>Shadow casting policy for this entry.</summary>
     API_FIELD() QuadSphereFoliageShadows Shadows = QuadSphereFoliageShadows::Legacy;
-    /// <summary>Align instances to the ground normal instead of radial up.</summary>
+    /// <summary>Align instances to the ground normal instead of radial up, unless random orientation is enabled.</summary>
     API_FIELD() bool AlignToGroundNormal = false;
+    /// <summary>Use a deterministic, fully random orientation instead of aligning to the ground or radial up. Rebuild terrain after changing.</summary>
+    API_FIELD() bool RandomOrientation = false;
     /// <summary>Eligible material and beach layers. The former biome layer 0 has been replaced by Beach; review older entry masks.</summary>
     API_FIELD() QuadSpherePrefabBiomes Biomes = QuadSpherePrefabBiomes::All;
     /// <summary>Placement attempts per million square local units.</summary>
@@ -298,9 +319,11 @@ API_STRUCT() struct FLAXENGINE_API QuadSphereFoliageConfig : ISerializable
     API_FIELD(Attributes="Limit(-1, 4096)") int32 MaxCells = -1;
     /// <summary>World-space collision distance; -1 uses the legacy actor setting.</summary>
     API_FIELD(Attributes="Limit(-1)") double CollisionDistance = -1.0;
-    /// <summary>Maximum active collision boxes; -1 uses the legacy actor setting.</summary>
+    /// <summary>Maximum active colliders; -1 uses the legacy actor setting.</summary>
     API_FIELD(Attributes="Limit(-1, 1024)") int32 MaxColliders = -1;
-    /// <summary>Model-local collision box dimensions. A zero component disables collision.</summary>
+    /// <summary>Optional convex or triangle mesh collision asset. When set, it uses the foliage instance transform and ignores the box settings. Rebuild terrain after changing.</summary>
+    API_FIELD() AssetReference<CollisionData> CollisionData;
+    /// <summary>Model-local collision box dimensions used when no collision asset is set. A zero component disables box collision.</summary>
     API_FIELD() Float3 CollisionSize = Float3::Zero;
     /// <summary>Model-local offset of the collision box center.</summary>
     API_FIELD() Float3 CollisionOffset = Float3::Zero;
@@ -393,7 +416,7 @@ public:
     API_FIELD(Attributes = "EditorOrder(529), EditorDisplay(\"Biome 1\")") String Biome1Name;
     /// <summary>Noise settings for material layer 1.</summary>
     API_FIELD(Attributes="EditorOrder(530), EditorDisplay(\"Biome 1\", \"Biome Settings\")") QuadSphereBiomeLayer BiomeLayer1 = QuadSphereBiomeLayer(104729);
-    /// <summary>Extra terrain noise for biome layer 1. Biome brushes and beaches do not affect displacement weights; rebuild after changes.</summary>
+    /// <summary>Extra terrain noise for biome layer 1. Biome brushes do not affect displacement weights; rebuild after changes.</summary>
     API_FIELD(Attributes="EditorOrder(531), EditorDisplay(\"Biome 1\", \"Terrain Settings\")") QuadSphereBiomeTerrainNoise TerrainLayer1 = QuadSphereBiomeTerrainNoise(104729);
     /// <summary>Optional descriptive name for this biome. Does not affect generation or material layer indices.</summary>
     API_FIELD(Attributes = "EditorOrder(539), EditorDisplay(\"Biome 2\")") String Biome2Name;
@@ -467,7 +490,7 @@ public:
     API_FIELD(Attributes="HideInEditor") bool FoliageCastShadows = true;
     /// <summary>Legacy default foliage collision distance.</summary>
     API_FIELD(Attributes="HideInEditor") double FoliageCollisionDistance = 0.0;
-    /// <summary>Legacy default maximum active foliage collision boxes per entry.</summary>
+    /// <summary>Legacy default maximum active foliage colliders per entry.</summary>
     API_FIELD(Attributes="HideInEditor") int32 MaxFoliageColliders = 64;
 
     /// <summary>Gets latitude, longitude and altitude from a world-space position.</summary>
@@ -478,11 +501,39 @@ public:
     /// <summary>Rebuilds terrain after settings or brushes have changed.</summary>
     API_FUNCTION(Attributes="Button(\"Rebuild Terrain\", \"Update the planet preview after changing terrain settings.\")") void RebuildTerrain();
 
-    /// <summary>Whether all committed terrain patches have active collision in play mode.</summary>
+    /// <summary>Whether all committed terrain patches have active static physics shapes in play mode.</summary>
     API_PROPERTY(Attributes="HideInEditor, NoSerialize") bool GetIsTerrainReady() const;
 
-    /// <summary>Whether committed terrain collision is ready in the direction of a world-space position.</summary>
+    /// <summary>Whether committed terrain has an active static physics shape in the direction of a world-space position.</summary>
+    /// <remarks>This tests one direction, not complete terrain or prefab readiness in a volume.</remarks>
     API_FUNCTION() bool IsGroundReady(API_PARAM(Ref) const Vector3& worldPosition) const;
+
+    /// <summary>Checks placement and installed collision for currently streamed owned prefabs.</summary>
+    /// <remarks>
+    /// Main thread only, outside scene mutation and simulation. The work limit includes placement
+    /// entries, candidates and prefab hierarchy actors. This is a conservative check across all
+    /// camera-streamed chunks and single instances, not just the requested navigation area. On Ready,
+    /// target and usesTarget identify the current camera selection for IsPrefabNavigationCurrent;
+    /// failedActor identifies a collider when a hierarchy check fails or is pending, otherwise it is empty.
+    /// Only static box and mesh colliders on the selected layers are supported. It does not certify
+    /// terrain, foliage, other scene geometry, unspawned out-of-range prefabs, future mutations,
+    /// or that camera streaming covers the navigation volume.
+    /// </remarks>
+    QuadSpherePrefabNavigationStatus CheckPrefabNavigationReadiness(uint32 layerMask, int32 maxWork,
+        Vector3& target, bool& usesTarget, Guid& failedActor) const;
+
+    /// <summary>Checks whether a previously ready prefab streaming target remains current.</summary>
+    /// <remarks>This inexpensive check must be combined with geometry change observation and a fresh readiness check on each update.</remarks>
+    bool IsPrefabNavigationCurrent(const Vector3& target, bool usesTarget) const;
+
+    /// <summary>Native notification before quad-sphere-owned terrain or prefab collision may change.</summary>
+    /// <remarks>
+    /// Called on the main thread before terrain patch commits, runtime teardown and before spawning or
+    /// despawning a quad-sphere-owned prefab. Subscribers must not mutate the planet, scene, or
+    /// subscriptions from this callback. This is a conservative notification, not a complete physics change observer or
+    /// a certificate that streamed geometry is ready. Unsubscribe before the actor is destroyed.
+    /// </remarks>
+    Delegate<> NavigationGeometryChanging;
 
     /// <summary>Gets named world transforms of successfully spawned single-instance prefabs. Results are runtime-only, become available after terrain generation and placement, and are regenerated on rebuild. Destroyed instances retain their last recorded transform until rebuild.</summary>
     API_FUNCTION() void GetSinglePrefabTransforms(API_PARAM(Out) Array<QuadSphereSinglePrefabTransform>& transforms) const;

@@ -156,7 +156,7 @@ namespace FlaxEditor.Surface.Archetypes
                 TypeID = 2,
                 Title = "Texcoords",
                 AlternativeTitles = new string[] { "UV", "UVs" },
-                Description = "Texture coordinates",
+                Description = "Texture coordinates. Surface materials support channels 0-4; other domains use channel 0.",
                 Flags = NodeFlags.MaterialGraph,
                 Size = new Float2(160, 20),
                 DefaultValues = new object[]
@@ -166,7 +166,7 @@ namespace FlaxEditor.Surface.Archetypes
                 Elements = new[]
                 {
                     NodeElementArchetype.Factory.Text(0, 1, "Channel:"),
-                    NodeElementArchetype.Factory.UnsignedInteger(50, 0, 0, -1, 0, 3),
+                    NodeElementArchetype.Factory.UnsignedInteger(50, 0, 0, -1, 0, 4),
                     NodeElementArchetype.Factory.Output(0, "UVs", typeof(Float2), 0)
                 }
             },

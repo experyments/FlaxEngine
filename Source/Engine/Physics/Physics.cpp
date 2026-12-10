@@ -3,6 +3,7 @@
 #include "Physics.h"
 #include "PhysicsScene.h"
 #include "PhysicsBackend.h"
+#include "CollisionData.h"
 #include "PhysicalMaterial.h"
 #include "PhysicsSettings.h"
 #include "PhysicsStatistics.h"
@@ -15,6 +16,7 @@
 #include "Engine/Serialization/Serialization.h"
 #include "Engine/Threading/Threading.h"
 #include <cmath>
+#include <limits>
 
 PhysicsScene* Physics::DefaultScene = nullptr;
 Array<PhysicsScene*> Physics::Scenes;
@@ -36,6 +38,21 @@ public:
 };
 
 PhysicsService PhysicsServiceInstance;
+
+PhysicsShapeBoundsResult PhysicsScene::TryGetShapeBounds(void* shape, BoundingBox& bounds) const
+{
+    if (!IsInMainThread())
+        return PhysicsShapeBoundsResult::WrongThread;
+    if (!_scene || _isDuringSimulation || _origin.IsNanOrInfinity())
+        return PhysicsShapeBoundsResult::InvalidScene;
+    if (!shape)
+        return PhysicsShapeBoundsResult::InvalidInput;
+#if COMPILE_WITH_PHYSX
+    return PhysicsBackend::TryGetShapeBounds(_scene, shape, bounds);
+#else
+    return PhysicsShapeBoundsResult::UnsupportedBackend;
+#endif
+}
 
 void PhysicsSettings::Apply()
 {
@@ -531,6 +548,7 @@ void PhysicsScene::SetOrigin(const Vector3& value)
 {
     if (_origin != value)
     {
+        OriginChanging();
         PhysicsBackend::SetSceneOrigin(_scene, _origin, value);
         _origin = value;
     }
@@ -562,6 +580,7 @@ bool PhysicsScene::Init(const StringView& name, const PhysicsSettings& settings)
 void PhysicsScene::Simulate(float dt)
 {
     ASSERT(IsInMainThread() && !_isDuringSimulation);
+    SimulationStarting();
     _isDuringSimulation = true;
     PhysicsBackend::StartSimulateScene(_scene, dt);
 }
@@ -571,6 +590,15 @@ bool PhysicsScene::IsDuringSimulation() const
     return _isDuringSimulation;
 }
 
+bool PhysicsScene::SupportsSceneQueries() const
+{
+#if COMPILE_WITH_EMPTY_PHYSICS
+    return false;
+#else
+    return true;
+#endif
+}
+
 void PhysicsScene::CollectResults()
 {
     if (!_isDuringSimulation)
@@ -578,6 +606,7 @@ void PhysicsScene::CollectResults()
     ASSERT(IsInMainThread());
     PhysicsBackend::EndSimulateScene(_scene);
     _isDuringSimulation = false;
+    SimulationFinished();
 }
 
 namespace
@@ -648,6 +677,101 @@ bool PhysicsScene::SphereCastBatch(Span<const PhysicsBatchSphereCast> queries, S
             ? PhysicsBatchQueryStatus::Hit : PhysicsBatchQueryStatus::Miss;
     }
     return true;
+}
+
+PhysicsBoundedOverlapResult PhysicsScene::OverlapBoxBounded(const Vector3& center, const Vector3& halfExtents,
+    int32 maxHits, Array<PhysicsColliderActor*>& results, uint32 layerMask, bool hitTriggers)
+{
+    Array<PhysicsShapeOverlapHit> hits;
+    const auto status = OverlapBoxShapesBounded(center, halfExtents, maxHits, hits, layerMask, hitTriggers);
+    if (status != PhysicsBoundedOverlapResult::Success)
+        return status;
+    Array<PhysicsColliderActor*> replacement;
+    replacement.EnsureCapacity(hits.Count());
+    for (const auto& hit : hits)
+        replacement.Add(hit.Actor);
+    results.Swap(replacement);
+    return PhysicsBoundedOverlapResult::Success;
+}
+
+PhysicsBoundedOverlapResult PhysicsScene::OverlapBoxShapesBounded(const Vector3& center, const Vector3& halfExtents,
+    int32 maxHits, Array<PhysicsShapeOverlapHit>& results, uint32 layerMask, bool hitTriggers)
+{
+    if (!IsInMainThread())
+        return PhysicsBoundedOverlapResult::WrongThread;
+    if (!_scene || _isDuringSimulation || _origin.IsNanOrInfinity())
+        return PhysicsBoundedOverlapResult::InvalidScene;
+    if (maxHits <= 0 || center.IsNanOrInfinity() || halfExtents.IsNanOrInfinity())
+        return PhysicsBoundedOverlapResult::InvalidInput;
+    const Vector3 local = center - _origin;
+    if (local.IsNanOrInfinity())
+        return PhysicsBoundedOverlapResult::InvalidInput;
+    for (int32 axis = 0; axis < 3; axis++)
+    {
+        const double half = (double)halfExtents.Raw[axis];
+        const double position = (double)local.Raw[axis];
+        if (half < std::numeric_limits<float>::min() || half > MAX_float ||
+            std::abs(position) + half >= MAX_float)
+            return PhysicsBoundedOverlapResult::InvalidInput;
+    }
+#if COMPILE_WITH_PHYSX
+    Array<PhysicsShapeOverlapHit> replacement;
+    if (!PhysicsBackend::OverlapBoxShapesBounded(_scene, center, halfExtents, maxHits, replacement, layerMask, hitTriggers))
+        return PhysicsBoundedOverlapResult::BudgetExceeded;
+    results.Swap(replacement);
+    return PhysicsBoundedOverlapResult::Success;
+#else
+    return PhysicsBoundedOverlapResult::UnsupportedBackend;
+#endif
+}
+
+PhysicsShapeCaptureResult PhysicsScene::CaptureShapeTriangles(void* shape, const CollisionData* expectedMesh,
+    const Vector3& origin, int32 maxVertices, int32 maxIndices, Array<Float3>& vertices, Array<int32>& indices)
+{
+    if (!IsInMainThread())
+        return PhysicsShapeCaptureResult::WrongThread;
+    if (!_scene || _isDuringSimulation || _origin.IsNanOrInfinity())
+        return PhysicsShapeCaptureResult::InvalidScene;
+    if (!shape || origin.IsNanOrInfinity() || maxVertices <= 0 || maxIndices <= 0)
+        return PhysicsShapeCaptureResult::InvalidInput;
+#if COMPILE_WITH_PHYSX
+    if (expectedMesh && !expectedMesh->IsLoaded())
+        return PhysicsShapeCaptureResult::GeometryUnavailable;
+    return PhysicsBackend::CaptureShapeTriangles(_scene, shape, expectedMesh, origin, maxVertices, maxIndices, vertices, indices);
+#else
+    return PhysicsShapeCaptureResult::UnsupportedBackend;
+#endif
+}
+
+PhysicsShapeCaptureResult PhysicsScene::CaptureShapeTrianglesWithinBox(void* shape, const CollisionData* expectedMesh,
+    const Vector3& center, const Vector3& halfExtents, const Vector3& origin, int32 maxVertices, int32 maxIndices,
+    Array<Float3>& vertices, Array<int32>& indices)
+{
+    if (!IsInMainThread())
+        return PhysicsShapeCaptureResult::WrongThread;
+    if (!_scene || _isDuringSimulation || _origin.IsNanOrInfinity())
+        return PhysicsShapeCaptureResult::InvalidScene;
+    if (!shape || center.IsNanOrInfinity() || halfExtents.IsNanOrInfinity() || origin.IsNanOrInfinity() ||
+        maxVertices <= 0 || maxIndices <= 0)
+        return PhysicsShapeCaptureResult::InvalidInput;
+    const Vector3 local = center - _origin;
+    if (local.IsNanOrInfinity())
+        return PhysicsShapeCaptureResult::InvalidInput;
+    for (int32 axis = 0; axis < 3; axis++)
+    {
+        const double half = (double)halfExtents.Raw[axis];
+        if (half < std::numeric_limits<float>::min() || half > MAX_float ||
+            std::abs((double)local.Raw[axis]) + half >= MAX_float)
+            return PhysicsShapeCaptureResult::InvalidInput;
+    }
+#if COMPILE_WITH_PHYSX
+    if (expectedMesh && !expectedMesh->IsLoaded())
+        return PhysicsShapeCaptureResult::GeometryUnavailable;
+    return PhysicsBackend::CaptureShapeTrianglesWithinBox(_scene, shape, expectedMesh, center, halfExtents,
+        origin, maxVertices, maxIndices, vertices, indices);
+#else
+    return PhysicsShapeCaptureResult::UnsupportedBackend;
+#endif
 }
 
 bool PhysicsScene::LineCast(const Vector3& start, const Vector3& end, uint32 layerMask, bool hitTriggers)

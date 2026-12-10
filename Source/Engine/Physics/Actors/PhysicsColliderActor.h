@@ -16,6 +16,14 @@ API_CLASS(Abstract) class FLAXENGINE_API PhysicsColliderActor : public Actor
 {
     DECLARE_SCENE_OBJECT_ABSTRACT(PhysicsColliderActor);
 public:
+    /// <summary>Native notification for selected non-Collider physics geometry changes.</summary>
+    /// <remarks>
+    /// May run on a worker; the actor is transient. The boolean means its previous layer or scene is
+    /// unknown. Subscribers must not mutate physics or subscriptions from callbacks. This is not a
+    /// notification for arbitrary native backend operations and currently covers terrain hooks only.
+    /// </remarks>
+    static Delegate<PhysicsColliderActor*, bool> NonColliderGeometryChanging;
+
     /// <summary>
     /// Occurs when a collision start gets registered for this collider (it collides with something).
     /// </summary>

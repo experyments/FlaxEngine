@@ -34,10 +34,23 @@ protected:
     Quaternion _cachedLocalPoseRot;
 
 public:
+    /// <summary>Native notification immediately before and after an installed shape change.</summary>
+    /// <remarks>
+    /// May run on a physics worker. The collider is transient and must not be retained. The boolean
+    /// means the previous layer is unknown and subscribers must not filter using only the current layer.
+    /// Subscribers must not mutate the collider or physics scene from this callback and must synchronize
+    /// subscription lifetime with collider changes. This covers Collider-managed changes only, not raw
+    /// backend operations, terrain, or every simulation-driven motion.
+    /// </remarks>
+    static Delegate<Collider*, bool> ShapeChanging;
+
     /// <summary>
     /// Gets the native physics backend object.
     /// </summary>
     void* GetPhysicsShape() const;
+
+    /// <summary>Whether this collider currently owns a static physics actor.</summary>
+    bool HasStaticPhysicsActor() const { return _staticActor != nullptr; }
 
     /// <summary>
     /// Gets the 'IsTrigger' flag. A trigger doesn't register a collision with an incoming Rigidbody. Instead, it sends OnTriggerEnter and OnTriggerExit message when a rigidbody enters or exits the trigger volume.

@@ -31,8 +31,10 @@
 #include <ThirdParty/PhysX/PxQueryFiltering.h>
 #include <ThirdParty/PhysX/extensions/PxFixedJoint.h>
 #include <ThirdParty/PhysX/extensions/PxSphericalJoint.h>
+#include <ThirdParty/PhysX/extensions/PxShapeExt.h>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #if WITH_VEHICLE
 #include "Engine/Core/Collections/Sorting.h"
 #include "Engine/Physics/Actors/WheeledVehicle.h"
@@ -2344,6 +2346,339 @@ bool PhysicsBackend::OverlapBox(void* scene, const Vector3& center, const Vector
         return false;
     SCENE_QUERY_COLLECT_OVERLAP();
     return true;
+}
+
+bool PhysicsBackend::OverlapBoxShapesBounded(void* scene, const Vector3& center, const Vector3& halfExtents,
+    int32 maxHits, Array<PhysicsShapeOverlapHit>& results, uint32 layerMask, bool hitTriggers)
+{
+    class BoundedOverlapBuffer : public PxOverlapCallback
+    {
+        PxOverlapHit _touches[64];
+        Array<PhysicsShapeOverlapHit>& _results;
+        int32 _maxHits;
+
+    public:
+        bool Overflow = false;
+
+        BoundedOverlapBuffer(Array<PhysicsShapeOverlapHit>& results, int32 maxHits)
+            : PxOverlapCallback(_touches, 64)
+            , _results(results)
+            , _maxHits(maxHits)
+        {
+        }
+
+        PxAgain processTouches(const PxOverlapHit* hits, PxU32 count) override
+        {
+            if (count > (PxU32)(_maxHits - _results.Count()))
+            {
+                Overflow = true;
+                return false;
+            }
+            for (PxU32 i = 0; i < count; i++)
+                _results.Add({ hits[i].shape, hits[i].shape ? static_cast<PhysicsColliderActor*>(hits[i].shape->userData) : nullptr });
+            return true;
+        }
+    };
+
+    SCENE_QUERY_SETUP(false);
+    BoundedOverlapBuffer buffer(results, maxHits);
+    const PxTransform pose(C2P(center - scenePhysX->Origin), PxQuat(PxIdentity));
+    const PxBoxGeometry geometry(C2P(halfExtents));
+    scenePhysX->Scene->overlap(geometry, pose, buffer, filterData, &QueryFilter);
+    return !buffer.Overflow;
+}
+
+PhysicsShapeBoundsResult PhysicsBackend::TryGetShapeBounds(void* scene, void* shape, BoundingBox& bounds)
+{
+    auto* scenePhysX = static_cast<ScenePhysX*>(scene);
+    auto* shapePhysX = static_cast<PxShape*>(shape);
+    auto* actor = shapePhysX->getActor();
+    if (!actor || actor->getScene() != scenePhysX->Scene)
+        return PhysicsShapeBoundsResult::ShapeUnavailable;
+    const PxTransform pose = actor->getGlobalPose().transform(shapePhysX->getLocalPose());
+    if (!pose.isValid())
+        return PhysicsShapeBoundsResult::InvalidBounds;
+    const PxBounds3 local = PxShapeExt::getWorldBounds(*shapePhysX, *actor, 1.02f);
+    if (!local.isValid())
+        return PhysicsShapeBoundsResult::InvalidBounds;
+    BoundingBox result;
+    for (int32 axis = 0; axis < 3; axis++)
+    {
+        const double lo = local.minimum[axis];
+        const double hi = local.maximum[axis];
+        const double origin = scenePhysX->Origin.Raw[axis];
+        const double scale = Math::Max(1.0, Math::Max(std::abs(lo), Math::Max(std::abs(hi), std::abs((double)pose.p[axis]))));
+        const double padding = scale * std::numeric_limits<float>::epsilon() * 64.0 +
+            (std::abs(origin) + scale) * std::numeric_limits<double>::epsilon() * 64.0;
+        const double minimum = origin + lo - padding;
+        const double maximum = origin + hi + padding;
+        if (!std::isfinite(minimum) || !std::isfinite(maximum) || minimum <= (double)MIN_Real ||
+            maximum >= (double)MAX_Real || minimum > maximum)
+            return PhysicsShapeBoundsResult::InvalidBounds;
+        result.Minimum.Raw[axis] = std::nextafter((Real)minimum, -std::numeric_limits<Real>::infinity());
+        result.Maximum.Raw[axis] = std::nextafter((Real)maximum, std::numeric_limits<Real>::infinity());
+        if (!std::isfinite(result.Minimum.Raw[axis]) || !std::isfinite(result.Maximum.Raw[axis]))
+            return PhysicsShapeBoundsResult::InvalidBounds;
+    }
+    bounds = result;
+    return PhysicsShapeBoundsResult::Success;
+}
+
+PhysicsShapeCaptureResult PhysicsBackend::CaptureShapeTriangles(void* scene, void* shape,
+    const CollisionData* expectedMesh, const Vector3& origin, int32 maxVertices, int32 maxIndices,
+    Array<Float3>& vertices, Array<int32>& indices)
+{
+    auto* scenePhysX = static_cast<ScenePhysX*>(scene);
+    auto* shapePhysX = static_cast<PxShape*>(shape);
+    auto* actor = shapePhysX->getActor();
+    if (!actor || actor->getScene() != scenePhysX->Scene)
+        return PhysicsShapeCaptureResult::GeometryUnavailable;
+    const PxTransform pose = actor->getGlobalPose().transform(shapePhysX->getLocalPose());
+    if (!pose.isValid())
+        return PhysicsShapeCaptureResult::InvalidGeometry;
+
+    Array<Float3> localVertices;
+    Array<int32> localIndices;
+    PxMeshScale scale;
+    bool flipWinding = false;
+    const PxGeometry& geometry = shapePhysX->getGeometry();
+    switch (geometry.getType())
+    {
+    case PxGeometryType::eBOX:
+    {
+        if (expectedMesh)
+            return PhysicsShapeCaptureResult::GeometryUnavailable;
+        if (maxVertices < 8 || maxIndices < 36)
+            return PhysicsShapeCaptureResult::WorkLimitExceeded;
+        const auto& box = static_cast<const PxBoxGeometry&>(geometry);
+        if (!box.isValid())
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+        const float x = box.halfExtents.x, y = box.halfExtents.y, z = box.halfExtents.z;
+        const Float3 corners[] = {
+            Float3(x, y, z), Float3(x, y, -z), Float3(-x, y, -z), Float3(-x, y, z),
+            Float3(x, -y, z), Float3(x, -y, -z), Float3(-x, -y, -z), Float3(-x, -y, z),
+        };
+        const int32 boxIndices[] = {
+            3, 1, 2, 3, 0, 1, 7, 0, 3, 7, 4, 0, 7, 6, 5, 7, 5, 4,
+            6, 2, 1, 6, 1, 5, 1, 0, 4, 1, 4, 5, 7, 2, 6, 7, 3, 2,
+        };
+        localVertices.Add(corners, 8);
+        localIndices.Add(boxIndices, 36);
+        break;
+    }
+    case PxGeometryType::eTRIANGLEMESH:
+    {
+        const auto& mesh = static_cast<const PxTriangleMeshGeometry&>(geometry);
+        if (!expectedMesh || expectedMesh->GetOptions().Type != CollisionDataType::TriangleMesh ||
+            !mesh.triangleMesh || expectedMesh->GetTriangle() != mesh.triangleMesh)
+            return PhysicsShapeCaptureResult::GeometryUnavailable;
+        if (!mesh.isValid())
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+        const uint32 vertexCount = mesh.triangleMesh->getNbVertices();
+        const uint32 triangleCount = mesh.triangleMesh->getNbTriangles();
+        if (!vertexCount || !triangleCount)
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+        if (vertexCount > (uint32)maxVertices || triangleCount > (uint32)(maxIndices / 3))
+            return PhysicsShapeCaptureResult::WorkLimitExceeded;
+        GetTriangleMeshTriangles(mesh.triangleMesh, localVertices, localIndices);
+        scale = mesh.scale;
+        flipWinding = scale.hasNegativeDeterminant();
+        break;
+    }
+    case PxGeometryType::eCONVEXMESH:
+    {
+        const auto& mesh = static_cast<const PxConvexMeshGeometry&>(geometry);
+        if (!expectedMesh || expectedMesh->GetOptions().Type != CollisionDataType::ConvexMesh ||
+            !mesh.convexMesh || expectedMesh->GetConvex() != mesh.convexMesh)
+            return PhysicsShapeCaptureResult::GeometryUnavailable;
+        if (!mesh.isValid())
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+        const uint32 vertexCount = mesh.convexMesh->getNbVertices();
+        const uint32 polygonCount = mesh.convexMesh->getNbPolygons();
+        if (!vertexCount || !polygonCount)
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+        if (vertexCount > (uint32)maxVertices)
+            return PhysicsShapeCaptureResult::WorkLimitExceeded;
+        int64 indexCount = 0;
+        for (uint32 i = 0; i < polygonCount; i++)
+        {
+            PxHullPolygon polygon;
+            if (!mesh.convexMesh->getPolygonData(i, polygon) || polygon.mNbVerts < 3)
+                return PhysicsShapeCaptureResult::InvalidGeometry;
+            indexCount += ((int64)polygon.mNbVerts - 2) * 3;
+            if (indexCount > maxIndices)
+                return PhysicsShapeCaptureResult::WorkLimitExceeded;
+        }
+        GetConvexMeshTriangles(mesh.convexMesh, localVertices, localIndices);
+        scale = mesh.scale;
+        break;
+    }
+    default:
+        return PhysicsShapeCaptureResult::UnsupportedShape;
+    }
+
+    const double offset[] = {
+        (double)scenePhysX->Origin.X - (double)origin.X,
+        (double)scenePhysX->Origin.Y - (double)origin.Y,
+        (double)scenePhysX->Origin.Z - (double)origin.Z,
+    };
+    Array<Float3> resultVertices;
+    resultVertices.Resize(localVertices.Count());
+    for (int32 i = 0; i < localVertices.Count(); i++)
+    {
+        const auto& vertex = localVertices[i];
+        const PxVec3 point = pose.transform(scale.transform(PxVec3(vertex.X, vertex.Y, vertex.Z)));
+        if (!point.isFinite())
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+        const double values[] = { offset[0] + point.x, offset[1] + point.y, offset[2] + point.z };
+        for (int32 axis = 0; axis < 3; axis++)
+        {
+            if (!std::isfinite(values[axis]) || std::abs(values[axis]) > MAX_float)
+                return PhysicsShapeCaptureResult::InvalidGeometry;
+            resultVertices[i].Raw[axis] = (float)values[axis];
+        }
+    }
+    if (localIndices.IsEmpty() || localIndices.Count() % 3 != 0)
+        return PhysicsShapeCaptureResult::InvalidGeometry;
+    for (int32 i = 0; i < localIndices.Count(); i += 3)
+    {
+        if (flipWinding)
+        {
+            const int32 swap = localIndices[i + 1];
+            localIndices[i + 1] = localIndices[i + 2];
+            localIndices[i + 2] = swap;
+        }
+        const int32 a = localIndices[i], b = localIndices[i + 1], c = localIndices[i + 2];
+        if (a < 0 || b < 0 || c < 0 || a >= resultVertices.Count() || b >= resultVertices.Count() || c >= resultVertices.Count())
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+        const auto& v0 = resultVertices[a];
+        const auto& v1 = resultVertices[b];
+        const auto& v2 = resultVertices[c];
+        const double ux = (double)v1.X - v0.X, uy = (double)v1.Y - v0.Y, uz = (double)v1.Z - v0.Z;
+        const double vx = (double)v2.X - v0.X, vy = (double)v2.Y - v0.Y, vz = (double)v2.Z - v0.Z;
+        const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(nz) || (nx == 0.0 && ny == 0.0 && nz == 0.0))
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+    }
+    vertices.Swap(resultVertices);
+    indices.Swap(localIndices);
+    return PhysicsShapeCaptureResult::Success;
+}
+
+PhysicsShapeCaptureResult PhysicsBackend::CaptureShapeTrianglesWithinBox(void* scene, void* shape,
+    const CollisionData* expectedMesh, const Vector3& center, const Vector3& halfExtents, const Vector3& origin,
+    int32 maxVertices, int32 maxIndices, Array<Float3>& vertices, Array<int32>& indices)
+{
+    auto* scenePhysX = static_cast<ScenePhysX*>(scene);
+    auto* shapePhysX = static_cast<PxShape*>(shape);
+    auto* actor = shapePhysX->getActor();
+    if (!actor || actor->getScene() != scenePhysX->Scene)
+        return PhysicsShapeCaptureResult::GeometryUnavailable;
+    const PxGeometry& geometry = shapePhysX->getGeometry();
+    if (geometry.getType() != PxGeometryType::eTRIANGLEMESH)
+        return CaptureShapeTriangles(scene, shape, expectedMesh, origin, maxVertices, maxIndices, vertices, indices);
+    const auto& mesh = static_cast<const PxTriangleMeshGeometry&>(geometry);
+    if (!expectedMesh || expectedMesh->GetOptions().Type != CollisionDataType::TriangleMesh ||
+        !mesh.triangleMesh || expectedMesh->GetTriangle() != mesh.triangleMesh)
+        return PhysicsShapeCaptureResult::GeometryUnavailable;
+    const PxTransform pose = actor->getGlobalPose().transform(shapePhysX->getLocalPose());
+    if (!pose.isValid() || !mesh.isValid())
+        return PhysicsShapeCaptureResult::InvalidGeometry;
+    const uint32 triangleCount = mesh.triangleMesh->getNbTriangles();
+    const uint32 vertexCount = mesh.triangleMesh->getNbVertices();
+    if (!triangleCount || !vertexCount)
+        return PhysicsShapeCaptureResult::InvalidGeometry;
+    const uint32 capacity = Math::Min(triangleCount, (uint32)(maxIndices / 3));
+    if (!capacity)
+        return PhysicsShapeCaptureResult::WorkLimitExceeded;
+    Array<uint32> faces;
+    faces.Resize((int32)Math::Min(capacity, 256u));
+    bool overflow = false;
+    const PxBoxGeometry box(C2P(halfExtents));
+    const PxTransform boxPose(C2P(center - scenePhysX->Origin), PxQuat(PxIdentity));
+    uint32 count;
+    do
+    {
+        const uint32 currentCapacity = (uint32)faces.Count();
+        overflow = false;
+        count = PxMeshQuery::findOverlapTriangleMesh(box, boxPose, mesh, pose,
+            faces.Get(), currentCapacity, 0, overflow);
+        if (overflow)
+        {
+            if (currentCapacity == capacity)
+                return PhysicsShapeCaptureResult::WorkLimitExceeded;
+            faces.Resize((int32)(currentCapacity + Math::Min(currentCapacity, capacity - currentCapacity)));
+        }
+    }
+    while (overflow);
+
+    const double offset[] = {
+        (double)scenePhysX->Origin.X - (double)origin.X,
+        (double)scenePhysX->Origin.Y - (double)origin.Y,
+        (double)scenePhysX->Origin.Z - (double)origin.Z,
+    };
+    const PxVec3* meshVertices = mesh.triangleMesh->getVertices();
+    const void* meshIndices = mesh.triangleMesh->getTriangles();
+    const bool indices16 = static_cast<bool>(mesh.triangleMesh->getTriangleMeshFlags() & PxTriangleMeshFlag::e16_BIT_INDICES);
+    const bool flipWinding = mesh.scale.hasNegativeDeterminant();
+    if (!meshVertices || !meshIndices)
+        return PhysicsShapeCaptureResult::InvalidGeometry;
+    Dictionary<uint32, int32> remap;
+    Array<Float3> resultVertices;
+    Array<int32> resultIndices;
+    resultIndices.EnsureCapacity((int32)count * 3);
+    for (uint32 i = 0; i < count; i++)
+    {
+        const uint32 face = faces[(int32)i];
+        if (face >= triangleCount)
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+        const uint64 firstIndex = (uint64)face * 3;
+        if (firstIndex + 2 > (uint64)std::numeric_limits<size_t>::max() / (indices16 ? sizeof(PxU16) : sizeof(PxU32)))
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+        const size_t base = (size_t)firstIndex;
+        int32 triangleIndices[3];
+        for (int32 j = 0; j < 3; j++)
+        {
+            const size_t corner = (size_t)(flipWinding && j != 0 ? 3 - j : j);
+            const uint32 vertexId = indices16 ? static_cast<const PxU16*>(meshIndices)[base + corner]
+                                              : static_cast<const PxU32*>(meshIndices)[base + corner];
+            if (vertexId >= vertexCount)
+                return PhysicsShapeCaptureResult::InvalidGeometry;
+            int32 index;
+            if (!remap.TryGet(vertexId, index))
+            {
+                if (resultVertices.Count() == maxVertices)
+                    return PhysicsShapeCaptureResult::WorkLimitExceeded;
+                const PxVec3 point = pose.transform(mesh.scale.transform(meshVertices[vertexId]));
+                if (!point.isFinite())
+                    return PhysicsShapeCaptureResult::InvalidGeometry;
+                Float3 transformed;
+                for (int32 axis = 0; axis < 3; axis++)
+                {
+                    const double value = offset[axis] + (double)point[axis];
+                    if (!std::isfinite(value) || std::abs(value) > MAX_float)
+                        return PhysicsShapeCaptureResult::InvalidGeometry;
+                    transformed.Raw[axis] = (float)value;
+                }
+                index = resultVertices.Count();
+                resultVertices.Add(transformed);
+                remap.Add(vertexId, index);
+            }
+            triangleIndices[j] = index;
+            resultIndices.Add(index);
+        }
+        const auto& a = resultVertices[triangleIndices[0]];
+        const auto& b = resultVertices[triangleIndices[1]];
+        const auto& c = resultVertices[triangleIndices[2]];
+        const double ux = (double)b.X - a.X, uy = (double)b.Y - a.Y, uz = (double)b.Z - a.Z;
+        const double vx = (double)c.X - a.X, vy = (double)c.Y - a.Y, vz = (double)c.Z - a.Z;
+        const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(nz) || (nx == 0.0 && ny == 0.0 && nz == 0.0))
+            return PhysicsShapeCaptureResult::InvalidGeometry;
+    }
+    vertices.Swap(resultVertices);
+    indices.Swap(resultIndices);
+    return PhysicsShapeCaptureResult::Success;
 }
 
 bool PhysicsBackend::OverlapSphere(void* scene, const Vector3& center, const float radius, Array<PhysicsColliderActor*>& results, uint32 layerMask, bool hitTriggers)

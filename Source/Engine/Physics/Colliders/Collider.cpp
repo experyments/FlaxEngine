@@ -1,6 +1,7 @@
 // Copyright (c) Wojciech Figat. All rights reserved.
 
 #include "Collider.h"
+#include "ColliderShapeChangeScope.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Level/Scene/Scene.h"
 #if USE_EDITOR
@@ -11,6 +12,8 @@
 #include "Engine/Physics/PhysicsBackend.h"
 #include "Engine/Physics/PhysicsScene.h"
 #include "Engine/Physics/Actors/RigidBody.h"
+
+Delegate<Collider*, bool> Collider::ShapeChanging;
 
 Collider::Collider(const SpawnParams& params)
     : PhysicsColliderActor(params)
@@ -33,6 +36,7 @@ void Collider::SetIsTrigger(bool value)
 {
     if (value == _isTrigger || !CanBeTrigger())
         return;
+    ColliderShapeChangeScope change(this);
     _isTrigger = value;
     if (_shape)
         PhysicsBackend::SetShapeState(_shape, IsActiveInHierarchy(), _isTrigger && CanBeTrigger());
@@ -49,6 +53,7 @@ void Collider::SetCenter(const Vector3& value)
 {
     if (value == _center)
         return;
+    ColliderShapeChangeScope change(this);
     _center = value;
     if (_staticActor)
         PhysicsBackend::SetShapeLocalPose(_shape, _center * GetScale(), Quaternion::Identity);
@@ -165,6 +170,7 @@ void Collider::OnDisable()
 void Collider::Attach(RigidBody* rigidBody)
 {
     ASSERT(CanAttach(rigidBody));
+    ColliderShapeChangeScope change(this, false, true);
 
     // Remove static body if used
     if (_staticActor)
@@ -224,6 +230,7 @@ void Collider::UpdateGeometry()
 {
     if (_shape == nullptr)
         return;
+    ColliderShapeChangeScope change(this);
 
     // Setup shape geometry
     _cachedScale = GetScale().GetAbsolute().MaxValue();
@@ -296,6 +303,7 @@ void Collider::RemoveStaticActor()
 
 void Collider::BeginPlay(SceneBeginData* data)
 {
+    ColliderShapeChangeScope change(this, false, true);
     // Check if has no shape created (it means no rigidbody requested it but also collider may be spawned at runtime)
     if (_shape == nullptr)
     {
@@ -323,6 +331,7 @@ void Collider::BeginPlay(SceneBeginData* data)
 
 void Collider::EndPlay()
 {
+    ColliderShapeChangeScope change(this);
     // Base
     PhysicsColliderActor::EndPlay();
 
@@ -351,6 +360,7 @@ void Collider::EndPlay()
 
 void Collider::OnActiveInTreeChanged()
 {
+    ColliderShapeChangeScope change(this);
     // Base
     PhysicsColliderActor::OnActiveInTreeChanged();
 
@@ -368,6 +378,7 @@ void Collider::OnActiveInTreeChanged()
 
 void Collider::OnParentChanged()
 {
+    ColliderShapeChangeScope change(this);
     // Base
     PhysicsColliderActor::OnParentChanged();
 
@@ -406,6 +417,7 @@ void Collider::OnTransformChanged()
 {
     // Base
     PhysicsColliderActor::OnTransformChanged();
+    ColliderShapeChangeScope change(this);
 
     if (_staticActor)
     {
@@ -432,6 +444,7 @@ void Collider::OnLayerChanged()
 {
     // Base
     PhysicsColliderActor::OnLayerChanged();
+    ColliderShapeChangeScope change(this, true);
 
     if (_shape)
         UpdateLayerBits();
@@ -452,6 +465,7 @@ void Collider::OnStaticFlagsChanged()
 
 void Collider::OnPhysicsSceneChanged(PhysicsScene* previous)
 {
+    ColliderShapeChangeScope change(this, true);
     PhysicsColliderActor::OnPhysicsSceneChanged(previous);
 
     if (_staticActor != nullptr)

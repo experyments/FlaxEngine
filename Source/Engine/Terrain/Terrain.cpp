@@ -11,6 +11,7 @@
 #include "Engine/Physics/PhysicsScene.h"
 #include "Engine/Physics/PhysicalMaterial.h"
 #include "Engine/Physics/PhysicsBackend.h"
+#include "Engine/Physics/Actors/PhysicsGeometryChangeScope.h"
 #include "Engine/Content/Deprecated.h"
 #include "Engine/Graphics/RenderBuffers.h"
 #include "Engine/Graphics/RenderView.h"
@@ -861,6 +862,7 @@ RigidBody* Terrain::GetAttachedRigidBody() const
 
 void Terrain::OnEnable()
 {
+    PhysicsGeometryChangeScope change(this);
     GetScene()->Navigation.Actors.Add(this);
     GetSceneRendering()->AddActor(this, _sceneRenderingKey);
 #if TERRAIN_USE_PHYSICS_DEBUG
@@ -880,6 +882,7 @@ void Terrain::OnEnable()
 
 void Terrain::OnDisable()
 {
+    PhysicsGeometryChangeScope change(this);
     GetScene()->Navigation.Actors.Remove(this);
     GetSceneRendering()->RemoveActor(this, _sceneRenderingKey);
 #if TERRAIN_USE_PHYSICS_DEBUG
@@ -924,6 +927,7 @@ void Terrain::OnTransformChanged()
 
 void Terrain::OnLayerChanged()
 {
+    PhysicsGeometryChangeScope change(this, true);
     // Base
     Actor::OnLayerChanged();
 
@@ -934,6 +938,7 @@ void Terrain::OnLayerChanged()
 
 void Terrain::OnActiveInTreeChanged()
 {
+    PhysicsGeometryChangeScope change(this);
     // Base
     Actor::OnActiveInTreeChanged();
 
@@ -950,6 +955,7 @@ void Terrain::OnActiveInTreeChanged()
 
 void Terrain::OnPhysicsSceneChanged(PhysicsScene* previous)
 {
+    PhysicsGeometryChangeScope change(this, true);
     PhysicsColliderActor::OnPhysicsSceneChanged(previous);
 
     for (auto patch : _patches)

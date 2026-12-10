@@ -3,6 +3,8 @@
 #include "PhysicsColliderActor.h"
 #include "RigidBody.h"
 
+Delegate<PhysicsColliderActor*, bool> PhysicsColliderActor::NonColliderGeometryChanging;
+
 PhysicsColliderActor::PhysicsColliderActor(const SpawnParams& params)
     : Actor(params)
 {

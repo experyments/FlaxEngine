@@ -2,6 +2,7 @@
 
 #include "CharacterController.h"
 #include "Engine/Physics/Colliders/Collider.h"
+#include "ColliderShapeChangeScope.h"
 #include "Engine/Physics/Physics.h"
 #include "Engine/Physics/PhysicsBackend.h"
 #include "Engine/Physics/PhysicsScene.h"
@@ -37,6 +38,7 @@ void CharacterController::SetRadius(const float value)
 {
     if (value == _radius)
         return;
+    ColliderShapeChangeScope change(this);
     _radius = value;
     UpdateSize();
     UpdateBounds();
@@ -51,6 +53,7 @@ void CharacterController::SetHeight(const float value)
 {
     if (value == _height)
         return;
+    ColliderShapeChangeScope change(this);
     _height = value;
     UpdateSize();
     UpdateBounds();
@@ -122,6 +125,7 @@ void CharacterController::SetStepOffset(float value)
 
 void CharacterController::SetUpDirection(const Vector3& up)
 {
+    ColliderShapeChangeScope change(this);
     _upDirection = up;
     if (_controller)
         PhysicsBackend::SetControllerUpDirection(_controller, up);
@@ -183,6 +187,7 @@ CharacterController::CollisionFlags CharacterController::Move(const Vector3& dis
     CollisionFlags result = CollisionFlags::None;
     if (_controller && !_isUpdatingTransform)
     {
+        ColliderShapeChangeScope change(this);
         // Perform move
         const float deltaTime = Time::GetCurrentSafe()->DeltaTime.GetTotalSeconds();
         result = (CollisionFlags)PhysicsBackend::MoveController(_controller, _shape, displacement, _minMoveDistance, deltaTime);
@@ -208,6 +213,7 @@ void CharacterController::Resize(float height, float radius)
     const float radiusDiff = radius - _radius;
     if (Math::IsZero(heightDiff) && Math::IsZero(radiusDiff))
         return;
+    ColliderShapeChangeScope change(this);
     _height = height;
     _radius = radius;
     if (_controller)
@@ -292,6 +298,7 @@ void CharacterController::OnDebugDrawSelected()
 
 void CharacterController::CreateController()
 {
+    ColliderShapeChangeScope change(this, false, true);
     // Create controller
     ASSERT(_controller == nullptr && _shape == nullptr);
     _cachedScale = GetScale().GetAbsolute().MaxValue();
@@ -314,6 +321,7 @@ void CharacterController::DeleteController()
 {
     if (_controller)
     {
+        ColliderShapeChangeScope change(this);
         PhysicsBackend::DestroyController(_controller);
         _controller = nullptr;
         _shape = nullptr;
@@ -404,6 +412,7 @@ void CharacterController::SetCenter(const Vector3& value)
 {
     if (value == _center)
         return;
+    ColliderShapeChangeScope change(this);
     Vector3 delta = value - _center;
     _center = value;
     if (_controller)
@@ -419,6 +428,7 @@ void CharacterController::OnActiveTransformChanged()
 {
     if (!_shape)
         return;
+    ColliderShapeChangeScope change(this);
 
     // Change actor transform (but with locking)
     ASSERT(!_isUpdatingTransform);
@@ -510,6 +520,7 @@ void CharacterController::OnTransformChanged()
     const Vector3 position = _transform.LocalToWorld(_center);
     if (!_isUpdatingTransform && _controller)
     {
+        ColliderShapeChangeScope change(this);
         if (_originMode == OriginModes::Base)
             PhysicsBackend::SetControllerBasePosition(_controller, position);
         else
