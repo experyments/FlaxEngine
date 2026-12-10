@@ -195,6 +195,7 @@ namespace FlaxEditor.Content
 
         private SpriteHandle _thumbnail;
         private SpriteHandle _shadowIcon;
+        private IBrush _thumbnailBrush;
         internal Color _accentColor;
 
         /// <summary>
@@ -294,7 +295,7 @@ namespace FlaxEditor.Content
         /// <summary>
         /// Gets a value indicating whether this item has default thumbnail.
         /// </summary>
-        public bool HasDefaultThumbnail => DefaultThumbnail.IsValid;
+        public bool HasDefaultThumbnail => DefaultThumbnail.IsValid || _thumbnailBrush != null;
 
         /// <summary>
         /// Gets or sets the item thumbnail. Warning, thumbnail may not be available if item has no references (<see cref="ReferencesCount"/>).
@@ -303,6 +304,15 @@ namespace FlaxEditor.Content
         {
             get => _thumbnail;
             set => _thumbnail = value;
+        }
+
+        /// <summary>
+        /// Gets or sets the item thumbnail brush. Overrides default Thumbnail rendering with a custom brush object.
+        /// </summary>
+        public IBrush ThumbnailBrush
+        {
+            get => _thumbnailBrush;
+            set => _thumbnailBrush = value;
         }
 
         /// <summary>
@@ -474,6 +484,7 @@ namespace FlaxEditor.Content
         /// <param name="rectangle">The thumbnail rectangle.</param>
         public void DrawThumbnail(ref Rectangle rectangle)
         {
+<<<<<<< HEAD
             // Draw shadow
             if (DrawShadow)
             {
@@ -489,6 +500,9 @@ namespace FlaxEditor.Content
                 Render2D.DrawSprite(_thumbnail, rectangle, this is ContentFolder folder ? folder.IconColor : Color.White);
             else
                 Render2D.FillRectangle(rectangle, Color.Black);
+=======
+            DrawThumbnail(ref rectangle, DrawShadow);
+>>>>>>> upstream/master
         }
 
         /// <summary>
@@ -496,7 +510,7 @@ namespace FlaxEditor.Content
         /// </summary>
         /// <param name="rectangle">The thumbnail rectangle.</param>
         /// /// <param name="shadow">Whether or not to draw the shadow. Overrides DrawShadow.</param>
-        public void DrawThumbnail(ref Rectangle rectangle, bool shadow)
+        public virtual void DrawThumbnail(ref Rectangle rectangle, bool shadow)
         {
             // Draw shadow
             if (shadow)
@@ -504,13 +518,20 @@ namespace FlaxEditor.Content
                 const float thumbnailInShadowSize = 50.0f;
                 var shadowRect = rectangle.MakeExpanded((DefaultThumbnailSize - thumbnailInShadowSize) * rectangle.Width / DefaultThumbnailSize * 1.3f);
                 if (!_shadowIcon.IsValid)
-                    _shadowIcon = Editor.Instance.Icons.AssetShadow128;
+                    _shadowIcon = Editor.Instance.Icons.AssetShadow;
                 Render2D.DrawSprite(_shadowIcon, shadowRect);
             }
 
             // Draw thumbnail
+<<<<<<< HEAD
             if (_thumbnail.IsValid)
                 Render2D.DrawSprite(_thumbnail, rectangle, this is ContentFolder folder ? folder.IconColor : Color.White);
+=======
+            if (_thumbnailBrush != null)
+                _thumbnailBrush.Draw(rectangle, Color.White);
+            else if (_thumbnail.IsValid)
+                Render2D.DrawSprite(_thumbnail, rectangle);
+>>>>>>> upstream/master
             else
                 Render2D.FillRectangle(rectangle, Color.Black);
         }
@@ -738,7 +759,7 @@ namespace FlaxEditor.Content
                 else if (IsMouseOver)
                     Render2D.FillRectangle(clientRect, style.BackgroundHighlighted);
 
-                DrawThumbnail(ref thumbnailRect);
+                DrawThumbnail(ref thumbnailRect, DrawShadow);
 
                 // Draw accent bar
                 const float accentHeight = 2;
@@ -882,6 +903,7 @@ namespace FlaxEditor.Content
             {
                 ReleaseThumbnail();
             }
+            _thumbnailBrush = null;
 
             base.OnDestroy();
         }

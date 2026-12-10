@@ -12,6 +12,7 @@ using FlaxEditor.GUI;
 using FlaxEditor.GUI.Drag;
 using FlaxEditor.GUI.Tabs;
 using FlaxEditor.Scripting;
+using FlaxEditor.Utilities;
 using FlaxEditor.Viewport.Previews;
 using FlaxEditor.Windows.Assets;
 using FlaxEngine;
@@ -497,7 +498,7 @@ namespace FlaxEditor.Surface
             var style = Style.Current;
             var mousePosition = PointFromScreen(Input.MouseScreenPosition);
             var dragBarColor = _arrangeButtonRect.Contains(mousePosition) ? style.Foreground : style.ForegroundGrey;
-            Render2D.DrawSprite(Editor.Instance.Icons.DragBar12, _arrangeButtonRect, _arrangeButtonInUse ? Color.Orange : dragBarColor);
+            Render2D.DrawSprite(Editor.Instance.Icons.Generic_DragBar, _arrangeButtonRect, _arrangeButtonInUse ? Color.Orange : dragBarColor);
             if (_arrangeButtonInUse && ArrangeAreaCheck(out _, out var arrangeTargetRect))
             {
                 Render2D.FillRectangle(arrangeTargetRect, style.Selection);
@@ -662,6 +663,7 @@ namespace FlaxEditor.Surface
             {
                 layout.Space(parameters.Count > 0 ? 10 : 4);
                 var newParam = layout.Button("Add parameter...");
+                newParam.Button.AddIcon(Editor.Instance.Icons.Generic_Add, 12);
                 newParam.Button.ButtonClicked += OnAddParameterButtonClicked;
                 layout.Space(10);
             }
@@ -936,11 +938,6 @@ namespace FlaxEditor.Surface
         protected Tabs _tabs;
 
         /// <summary>
-        /// Save button on a toolstrip.
-        /// </summary>
-        protected ToolStripButton _saveButton;
-
-        /// <summary>
         /// Undo button on a toolstrip.
         /// </summary>
         protected ToolStripButton _undoButton;
@@ -1133,7 +1130,6 @@ namespace FlaxEditor.Surface
         /// <inheritdoc />
         protected override void UpdateToolstrip()
         {
-            _saveButton.Enabled = IsEdited;
             _undoButton.Enabled = _undo.CanUndo;
             _redoButton.Enabled = _undo.CanRedo;
 

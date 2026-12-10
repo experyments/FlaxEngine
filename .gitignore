@@ -158,6 +158,8 @@ obj/
 .vscode/
 .idea/
 *.code-workspace
+.cache/
+compile_commands.json
 omnisharp.json
 .github/copilot-instructions.md
 Source/ThirdParty/EnTT/

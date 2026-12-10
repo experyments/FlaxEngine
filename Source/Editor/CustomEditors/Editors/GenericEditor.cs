@@ -611,7 +611,8 @@ namespace FlaxEditor.CustomEditors.Editors
                 list = list1.Labels[labelIndex].FirstChildControlContainer ?? list1.Properties;
                 firstChildControlIndex = list1.Labels[labelIndex].FirstChildControlIndex;
             }
-            else if (control?.Control != null)
+            // TODO: why it disables last script arrange bar?
+            else if (control?.Control != null && control?.Control is not FlaxEditor.CustomEditors.Dedicated.ScriptArrangeBar)
             {
                 control.Control.Enabled = false;
             }
@@ -748,7 +749,7 @@ namespace FlaxEditor.CustomEditors.Editors
         protected virtual int GetLabelIndex(LayoutElementsContainer itemLayout, ItemInfo item)
         {
             int labelIndex = 0;
-            if ((item.IsReadOnly || item.VisibleIfs.Length > 0) &&
+            if ((item.IsReadOnly || item.VisibleIfs.Length > 0 || item.EditIfs.Length > 0) &&
                 itemLayout.Children.Count > 0 &&
                 itemLayout.Children[itemLayout.Children.Count - 1] is PropertiesListElement propertiesListElement)
             {

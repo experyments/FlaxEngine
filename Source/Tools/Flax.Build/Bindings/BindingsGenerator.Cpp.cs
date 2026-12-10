@@ -2622,6 +2622,11 @@ namespace Flax.Build.Bindings
             {
                 if (!useCSharp || functionInfo.IsHidden)
                     continue;
+<<<<<<< HEAD
+=======
+                if (!functionInfo.IsStatic)
+                    throw new NotImplementedException($"TODO: add support for API non-static functions in structures (function {functionInfo} in structure {structureInfo.Name})");
+>>>>>>> upstream/master
                 GenerateCppWrapperFunction(buildData, contents, structureInfo, internalTypeName, functionInfo);
             }
 
