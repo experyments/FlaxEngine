@@ -411,6 +411,13 @@ namespace FlaxEngine.GUI
             }
         }
 
+        private static bool IsDefaultBrush(IBrush brush, SpriteHandle sprite)
+        {
+            return brush != null &&
+                brush is SpriteBrush spriteBrush &&
+                spriteBrush.Sprite == sprite;
+        }
+
         /// <inheritdoc />
         public override void Draw()
         {
@@ -436,12 +443,21 @@ namespace FlaxEngine.GUI
             if (EnableDropDownIcon)
             {
                 textLeft += DropDownIconSize;
-                var dropDownRect = new Rectangle(2, (HeaderHeight - 12) / 2, 12, 12);
+                var arrowRect = new Rectangle(2, (HeaderHeight - 12) / 2, 12, 12);
                 var arrowColor = _mouseOverHeader ? style.Foreground : style.ForegroundGrey;
-                if (_isClosed)
-                    ArrowImageClosed?.Draw(dropDownRect, arrowColor);
+                if (IsDefaultBrush(ArrowImageOpened, style.ArrowDown) && 
+                    IsDefaultBrush(ArrowImageClosed, style.ArrowRight))
+                {
+                    style.DrawArrow(ref arrowRect, ref arrowColor, !_isClosed, _animationProgress);
+                }
                 else
-                    ArrowImageOpened?.Draw(dropDownRect, arrowColor);
+                {
+                    if (_isClosed)
+                        ArrowImageClosed?.Draw(arrowRect, arrowColor);
+                    else
+                        ArrowImageOpened?.Draw(arrowRect, arrowColor);
+                }
+
             }
             if (Icon != null)
             {
@@ -459,21 +475,22 @@ namespace FlaxEngine.GUI
                 textColor *= 0.6f;
             }
 
-            Render2D.PushClip(textRect);
+            Render2D.PushClip(textRect.MakeExpanded(1));
             Render2D.DrawText(HeaderTextFont.GetFont(), HeaderTextMaterial, HeaderText, textRect, textColor, TextAlignment.Near, TextAlignment.Center);
             UpdateHighlights();
             if (_highlightIndex >= 0)
             {
+                // Search highlight
                 var font = HeaderTextFont.GetFont();
                 if (font != null)
                 {
-                    var highlightColor = Style.Current.SearchHighlight;
                     var textSize = font.MeasureText(HeaderText);
                     var textY = (HeaderHeight - textSize.Y) * 0.5f;
                     var start = font.GetCharPosition(HeaderText, _highlightIndex);
                     var end = font.GetCharPosition(HeaderText, _highlightIndex + SearchText.Length);
                     var highlightRect = new Rectangle(start.X + textRect.X, textY, end.X - start.X, textSize.Y);
-                    Render2D.FillRectangle(highlightRect, highlightColor);
+                    Render2D.FillRectangle(highlightRect, Style.Current.SearchHighlight);
+                    Render2D.DrawRectangle(highlightRect, Style.Current.SearchHighlightBorder, 0.5f);
                 }
             }
             Render2D.PopClip();
