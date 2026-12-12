@@ -67,6 +67,11 @@ namespace FlaxEditor.Content
                 }
                 return _iconColor;
             }
+            set
+            {
+                _iconColor = value;
+                _colorLoaded = true;
+            }
         }
 
         /// <summary>
@@ -97,7 +102,7 @@ namespace FlaxEditor.Content
         /// <summary>
         /// Folder icon color.
         /// </summary>
-        public Color IconColor;
+        //public Color IconColor;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="ContentFolder"/> class.

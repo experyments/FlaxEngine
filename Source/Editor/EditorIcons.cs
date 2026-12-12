@@ -1,4 +1,4 @@
-﻿// Copyright (c) Wojciech Figat. All rights reserved.
+// Copyright (c) Wojciech Figat. All rights reserved.
 
 using System.Reflection;
 using FlaxEngine;
@@ -205,10 +205,7 @@ namespace FlaxEditor
         public SpriteHandle Files_AnimGraph;
         public SpriteHandle Files_Mask;
         public SpriteHandle File_Function;
-<<<<<<< HEAD
-=======
         public SpriteHandle Visject_Bar;
->>>>>>> upstream/master
 
         // To add new icon:
         // 1) Import texture to 'Content\Editor\Icons' folder

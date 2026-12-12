@@ -395,10 +395,7 @@ namespace FlaxEditor.Options
             style.Scalar = icons.Transform_ScaleSingle;
 
             style.SearchHighlight = style.ProgressNormal * 0.6f;
-<<<<<<< HEAD
-=======
             style.SearchHighlightBorder = style.ProgressNormal;
->>>>>>> upstream/master
             style.SharedTooltip = new Tooltip();
             style.SharedTooltip.HorizontalTextAlignment = Editor.Instance.Options.Options.Interface.TooltipTextAlignment;
         }

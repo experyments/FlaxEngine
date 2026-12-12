@@ -1323,8 +1323,6 @@ namespace FlaxEditor.Utilities
             };
         }
 
-<<<<<<< HEAD
-=======
         internal static void SetupSearchHighlights(this QueryFilterHelper.Range[] ranges, ref List<Rectangle> highlights, string text, Font font = null)
         {
             if (highlights == null)
@@ -1358,7 +1356,6 @@ namespace FlaxEditor.Utilities
             }
         }
 
->>>>>>> upstream/master
         internal static bool UseCustomWindowDecorations(bool isMainWindow = false)
         {
 #if PLATFORM_SDL

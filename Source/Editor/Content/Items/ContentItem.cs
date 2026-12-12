@@ -491,11 +491,7 @@ namespace FlaxEditor.Content
         /// Draws the item thumbnail.
         /// </summary>
         /// <param name="rectangle">The thumbnail rectangle.</param>
-<<<<<<< HEAD
         /// <param name="shadow">Whether or not to draw the shadow. Overrides DrawShadow.</param>
-=======
-        /// /// <param name="shadow">Whether or not to draw the shadow. Overrides DrawShadow.</param>
->>>>>>> upstream/master
         public virtual void DrawThumbnail(ref Rectangle rectangle, bool shadow)
         {
             // Draw shadow
