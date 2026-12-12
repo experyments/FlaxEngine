@@ -41,13 +41,14 @@ namespace FlaxEditor.Content
     {
         private DragItems _dragOverItems;
         private bool _validDragOver;
-        private Color _iconColor = Color.White;
+        private static readonly Color DefaultIconColor = Color.FromRGB(0xE6D470);
+        private Color _iconColor = DefaultIconColor;
         private bool _colorLoaded;
 
         private static string ColorCacheKey(string path) => "ContentFolderColor:" + StringUtils.NormalizePath(path);
 
         /// <summary>
-        /// Gets the folder icon tint, or white when no custom color is set.
+        /// Gets the folder icon tint, or the default color when no custom color is set.
         /// </summary>
         public Color IconColor
         {
@@ -94,11 +95,6 @@ namespace FlaxEditor.Content
         public readonly List<ContentItem> Children = new List<ContentItem>();
 
         /// <summary>
-        /// Folder icon color.
-        /// </summary>
-        public Color IconColor;
-
-        /// <summary>
         /// Initializes a new instance of the <see cref="ContentFolder"/> class.
         /// </summary>
         /// <param name="type">The folder type.</param>
@@ -110,7 +106,6 @@ namespace FlaxEditor.Content
             FolderType = type;
             Node = node;
             ShortName = System.IO.Path.GetFileName(path);
-            IconColor = Color.FromRGB(0xE6D470); // TODO: custom folder colors
         }
 
         /// <summary>
@@ -215,7 +210,7 @@ namespace FlaxEditor.Content
             setColor.TooltipText = "Tint this folder's icon. Stored in the local project cache.";
             var reset = menu.AddButton("Reset folder color", () =>
             {
-                _iconColor = Color.White;
+                _iconColor = DefaultIconColor;
                 _colorLoaded = true;
                 Editor.Instance.ProjectCache.RemoveCustomData(ColorCacheKey(Path));
             });

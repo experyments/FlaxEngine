@@ -28,6 +28,11 @@ float4 PlanetNightOffset;
 float4 PlanetSkyboxColor;
 float4 PlanetSkyboxRotation;
 float4 PlanetSunDisk;
+float4 PlanetSunFlare;
+float4 PlanetSunFlareColor;
+float4 PlanetSunFlareDetail;
+float4 PlanetSunFlareCameraUp;
+float4 PlanetSunFlareCameraRight;
 META_CB_END
 
 DECLARE_GBUFFERDATA_ACCESS(GBuffer)
@@ -181,6 +186,52 @@ GBufferOutput PS_PlanetSky(MaterialInput input)
 			diskColor *= materialColor.rgb * materialColor.a;
 		}
 		color += diskColor * diskMask * transmittance;
+
+		BRANCH
+		if (PlanetSunFlare.y > 0.0f && diskDistance < PlanetSunFlare.x)
+		{
+			float2 sunGround = PlanetSphereIntersections(camera, cameraAltitude, PlanetGeometry.x, 0.0f, sunDirection);
+			bool sunBlocked = sunGround.x > 0.00001f && sunGround.y > sunGround.x;
+			float distance = saturate((diskDistance - PlanetSunDisk.z) / (PlanetSunFlare.x - PlanetSunDisk.z));
+			float fade = saturate(1.0f - distance);
+			float halo = fade * fade * exp(-distance * 6.0f);
+			float2 flarePosition = diskPosition;
+			if (PlanetSunFlareCameraUp.w > 0.0f)
+			{
+				float3 flareRight = cross(PlanetSunFlareCameraUp.xyz, sunDirection);
+				if (dot(flareRight, flareRight) < 0.000001f)
+					flareRight = PlanetSunFlareCameraRight.xyz - sunDirection * dot(PlanetSunFlareCameraRight.xyz, sunDirection);
+				flareRight = normalize(flareRight);
+				float3 flareUp = cross(sunDirection, flareRight);
+				flarePosition = float2(dot(direction, flareRight), dot(direction, flareUp));
+			}
+			float angle = atan2(flarePosition.y, flarePosition.x) - PlanetSunFlareColor.w;
+			float rayWidth = 24.0f;
+			float rayBrightness = 1.0f;
+			BRANCH
+			if (PlanetSunFlareDetail.x > 0.0f && PlanetSunFlare.z > 0.0f)
+			{
+				float rayIndex = fmod(floor(frac(angle / (2.0f * PI)) * PlanetSunFlare.w + 0.5f), PlanetSunFlare.w);
+				float variation = rand2dTo1d(float2(rayIndex, 1.0f));
+				rayWidth = lerp(24.0f, lerp(14.0f, 38.0f, variation), PlanetSunFlareDetail.x);
+				rayBrightness = lerp(1.0f, lerp(0.4f, 1.0f, variation), PlanetSunFlareDetail.x);
+			}
+			float rays = pow(saturate(0.5f + 0.5f * cos(angle * PlanetSunFlare.w)), rayWidth) * rayBrightness;
+			float star = rays * fade * fade / (1.0f + distance * 10.0f);
+			BRANCH
+			if (PlanetSunFlareDetail.y > 0.0f && PlanetSunFlare.z > 0.0f)
+			{
+				float breakup = PerlinNoise(flarePosition / PlanetSunFlare.x * 7.0f);
+				star *= lerp(1.0f, lerp(0.35f, 1.0f, breakup), PlanetSunFlareDetail.y);
+			}
+			float glint = 0.0f;
+			BRANCH
+			if (PlanetSunFlareDetail.z > 0.0f)
+				glint = PlanetSunFlareDetail.z * exp(-0.693147f * abs(flarePosition.y) / max(PlanetSunFlareDetail.w, edgeWidth)) * fade * fade;
+			float outsideDisk = smoothstep(PlanetSunDisk.x - edgeWidth, PlanetSunDisk.x + edgeWidth, diskDistance);
+			if (!sunBlocked)
+				color += PlanetSunColor.rgb * PlanetSunFlareColor.rgb * (PlanetSunDisk.y * PlanetSunFlare.y * outsideDisk * (halo + star * PlanetSunFlare.z + glint)) * transmittance;
+		}
 	}
 
 	output.Light = float4(max(color, 0.0f), 1.0f);

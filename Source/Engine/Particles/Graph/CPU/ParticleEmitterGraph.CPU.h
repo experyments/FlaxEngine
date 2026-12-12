@@ -7,6 +7,7 @@
 #include "Engine/Particles/ParticlesData.h"
 #include "Engine/Visject/VisjectGraph.h"
 #include "Engine/Core/Collections/Dictionary.h"
+#include "Engine/Core/Types/Span.h"
 #include "Engine/Threading/ThreadLocal.h"
 
 struct RenderContext;
@@ -57,6 +58,42 @@ public:
     }
 };
 
+enum class ParticleOriginGraphIssue
+{
+    None,
+    NotWorldSpace,
+    MalformedGraph,
+    UnsupportedModule,
+    MissingPositionInput,
+    UnsupportedPositionDefault,
+    UnsupportedPositionInput,
+    UnsupportedValueInput,
+    MissingPositionInitializer,
+};
+
+FORCE_INLINE bool IsParticleOriginGraphFatal(ParticleOriginGraphIssue issue)
+{
+    return issue == ParticleOriginGraphIssue::NotWorldSpace || issue == ParticleOriginGraphIssue::MalformedGraph ||
+        issue == ParticleOriginGraphIssue::MissingPositionInput;
+}
+
+struct ParticleOriginGraphValidation
+{
+    ParticleOriginGraphIssue Issue = ParticleOriginGraphIssue::None;
+    uint32 NodeId = 0;
+    int32 BoxId = -1;
+};
+
+/// <summary>
+/// Conservatively checks CPU graph nodes and position inputs, including Effect Position plus or minus invariant offsets.
+/// With requireConnectedPositions, rejects unconnected GPU position inputs. Does not validate materials, simulation mode,
+/// or buffer state.
+/// </summary>
+FLAXENGINE_API ParticleOriginGraphValidation ValidateParticleOriginGraphCPU(
+    ParticlesSimulationSpace space, Span<ParticleEmitterGraphCPUNode*> spawn, Span<ParticleEmitterGraphCPUNode*> init,
+    Span<ParticleEmitterGraphCPUNode*> update, Span<ParticleEmitterGraphCPUNode*> render, bool requireConnectedPositions = false,
+    bool supportsWorldDirection = true);
+
 /// <summary>
 /// The Particle Emitter Graph used to simulate CPU particles.
 /// </summary>
@@ -83,6 +120,12 @@ public:
     /// Creates the default surface graph (the main root node) for the particle emitter. Ensure to dispose the previous graph data before.
     /// </summary>
     void CreateDefault();
+
+    /// <summary>Checks this loaded graph against the currently supported origin-relative CPU graph subset.</summary>
+    ParticleOriginGraphValidation ValidateOriginRelativeCPU() const;
+
+    /// <summary>Checks the subset supported by origin-relative GPU shaders.</summary>
+    ParticleOriginGraphValidation ValidateOriginRelativeGPU(bool supportsWorldDirection = true) const;
 
     /// <summary>
     /// Gets the position attribute offset from the particle data layout start (in bytes).
@@ -198,6 +241,7 @@ private:
     Graph* GetCurrentGraph() const override;
 
     void ProcessGroupParameters(Box* box, Node* node, Value& value);
+    void ProcessGroupMath(Box* box, Node* node, Value& value);
     void ProcessGroupTextures(Box* box, Node* node, Value& value);
     void ProcessGroupTools(Box* box, Node* node, Value& value);
     void ProcessGroupParticles(Box* box, Node* nodeBase, Value& value);
@@ -205,6 +249,7 @@ private:
 
     int32 ProcessSpawnModule(int32 index);
     void ProcessModule(ParticleEmitterGraphCPUNode* node, int32 particlesStart, int32 particlesEnd);
+    Value GetPositionValue(Box* box, int32 defaultValueBoxIndex);
 #if USE_EDITOR
     void DebugDrawModule(ParticleEmitterGraphCPUNode* node, const Transform& transform);
 #endif

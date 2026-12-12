@@ -122,6 +122,8 @@ struct EmitterCache
 
 namespace ParticleManagerImpl
 {
+    constexpr double ParticleOriginRebaseDistance = 16384.0;
+    constexpr double ParticleGPURebaseMaxMovement = 32768.0;
     CriticalSection PoolLocker;
     Dictionary<ParticleEmitter*, Array<EmitterCache>> Pool;
     Array<ParticleEffect*> UpdateList;
@@ -156,7 +158,8 @@ public:
 class ParticlesSystem : public TaskGraphSystem
 {
 public:
-    float DeltaTime, UnscaledDeltaTime, Time, UnscaledTime;
+    float DeltaTime, UnscaledDeltaTime;
+    double Time, UnscaledTime;
     bool Active;
 
     void Job(int32 index);
@@ -189,7 +192,7 @@ bool EmitterUseSorting(RenderContextBatch& renderContextBatch, ParticleBuffer* b
     return buffer->Emitter->Graph.SortModules.HasItems() && EnumHasAnyFlags(drawModes, DrawPass::Forward) && (mainView.IsCullingDisabled || mainView.CullingFrustum.Intersects(bounds));
 }
 
-void DrawEmitterCPU(RenderContextBatch& renderContextBatch, ParticleBuffer* buffer, DrawCall& drawCall, DrawPass drawModes, StaticFlags staticFlags, const BoundingSphere& bounds, uint32 renderModulesIndices, int8 sortOrder)
+void DrawEmitterCPU(RenderContextBatch& renderContextBatch, ParticleBuffer* buffer, DrawCall& drawCall, DrawPass drawModes, StaticFlags staticFlags, const BoundingSphere& bounds, uint32 renderModulesIndices, int8 sortOrder, bool originRelative)
 {
     // Skip if CPU buffer is empty
     if (buffer->CPU.Count == 0)
@@ -228,7 +231,7 @@ void DrawEmitterCPU(RenderContextBatch& renderContextBatch, ParticleBuffer* buff
                     break;
                 const Matrix viewProjection = renderContextBatch.GetMainContext().View.ViewProjection();
                 const byte* positionPtr = buffer->CPU.Buffer.Get() + positionOffset;
-                if (emitter->SimulationSpace == ParticlesSimulationSpace::Local)
+                if (emitter->SimulationSpace == ParticlesSimulationSpace::Local || originRelative)
                 {
                     for (int32 i = 0; i < buffer->CPU.Count; i++)
                     {
@@ -254,7 +257,7 @@ void DrawEmitterCPU(RenderContextBatch& renderContextBatch, ParticleBuffer* buff
                     break;
                 const Float3 viewPosition = renderContextBatch.GetMainContext().View.Position;
                 const byte* positionPtr = buffer->CPU.Buffer.Get() + positionOffset;
-                if (emitter->SimulationSpace == ParticlesSimulationSpace::Local)
+                if (emitter->SimulationSpace == ParticlesSimulationSpace::Local || originRelative)
                 {
                     for (int32 i = 0; i < buffer->CPU.Count; i++)
                     {
@@ -619,7 +622,7 @@ void DrawEmitterCPU(RenderContextBatch& renderContextBatch, ParticleBuffer* buff
                 // Submit draw call
                 // TODO: use instancing for volumetric fog particles (combine it with instanced circle rasterization into 3d texture)
                 drawCall.Particle.VolumetricFog.Position = positionData[i];
-                if (emitter->SimulationSpace == ParticlesSimulationSpace::Local)
+                if (emitter->SimulationSpace == ParticlesSimulationSpace::Local || originRelative)
                     Float3::Transform(drawCall.Particle.VolumetricFog.Position, drawCall.World, drawCall.Particle.VolumetricFog.Position);
                 drawCall.Particle.VolumetricFog.Radius = hasRadius ? radiusData[i] : 100.0f;
                 drawCall.Particle.VolumetricFog.ParticleIndex = i;
@@ -659,6 +662,7 @@ struct GPUEmitterDraw
     uint32 IndirectArgsSize;
     int8 SortOrder;
     bool Sorting;
+    bool OriginRelative;
 };
 Array<GPUEmitterDraw> GPUEmitterDraws;
 GPUBuffer* GPUIndirectArgsBuffer = nullptr;
@@ -897,7 +901,7 @@ void DrawEmittersGPU(GPUContext* context, RenderContextBatch& renderContextBatch
                         permutationIndex = 0;
                         data.PositionOffset = emitter->Graph.GetPositionAttributeOffset();
                         const Matrix viewProjection = renderContextBatch.GetMainContext().View.ViewProjection();
-                        if (emitter->SimulationSpace == ParticlesSimulationSpace::Local)
+                        if (emitter->SimulationSpace == ParticlesSimulationSpace::Local || draw.OriginRelative)
                             Matrix::Transpose(draw.DrawCall.World * viewProjection, data.PositionTransform);
                         else
                             Matrix::Transpose(viewProjection, data.PositionTransform);
@@ -908,7 +912,7 @@ void DrawEmittersGPU(GPUContext* context, RenderContextBatch& renderContextBatch
                         permutationIndex = 1;
                         data.PositionOffset = emitter->Graph.GetPositionAttributeOffset();
                         data.ViewPosition = renderContextBatch.GetMainContext().View.Position;
-                        if (emitter->SimulationSpace == ParticlesSimulationSpace::Local)
+                        if (emitter->SimulationSpace == ParticlesSimulationSpace::Local || draw.OriginRelative)
                             Matrix::Transpose(draw.DrawCall.World, data.PositionTransform);
                         else
                             Matrix::Transpose(Matrix::Identity, data.PositionTransform);
@@ -1086,7 +1090,7 @@ void DrawEmittersGPU(GPUContext* context, RenderContextBatch& renderContextBatch
     GPUEmitterDraws.Clear();
 }
 
-void DrawEmitterGPU(RenderContextBatch& renderContextBatch, ParticleBuffer* buffer, DrawCall& drawCall, DrawPass drawModes, StaticFlags staticFlags, const BoundingSphere& bounds, uint32 renderModulesIndices, int8 sortOrder)
+void DrawEmitterGPU(RenderContextBatch& renderContextBatch, ParticleBuffer* buffer, DrawCall& drawCall, DrawPass drawModes, StaticFlags staticFlags, const BoundingSphere& bounds, uint32 renderModulesIndices, int8 sortOrder, bool originRelative)
 {
     // Setup drawing data
     uint32 indirectArgsSize = 0;
@@ -1131,11 +1135,27 @@ void DrawEmitterGPU(RenderContextBatch& renderContextBatch, ParticleBuffer* buff
             DrawEmittersGPU(context, renderContextBatch);
         });
     }
-    GPUEmitterDraws.Add({ buffer, drawCall, drawModes, staticFlags, bounds, renderModulesIndices, indirectArgsSize, sortOrder, sorting });
+    GPUEmitterDraws.Add({ buffer, drawCall, drawModes, staticFlags, bounds, renderModulesIndices, indirectArgsSize, sortOrder, sorting, originRelative });
     RenderContext::GPULocker.Unlock();
 }
 
 #endif
+
+static bool GetParticleDrawTransform(const ParticleEmitterInstance& data, ParticlesSimulationSpace space, const Vector3& viewOrigin,
+                                     const Matrix* worlds, Matrix& result)
+{
+    result = worlds[(int32)space];
+    if (space != ParticlesSimulationSpace::World || !data.Buffer || !data.SimulationOrigin.IsInitialized())
+        return true;
+    Float3 translation;
+    if (!data.SimulationOrigin.TryGetViewTranslation(Double3(viewOrigin), translation))
+    {
+        LOG(Error, "Cannot render particle emitter: its simulation origin is outside the view-relative float range.");
+        return false;
+    }
+    Matrix::Translation(translation, result);
+    return true;
+}
 
 void Particles::DrawParticles(RenderContextBatch& renderContextBatch, ParticleEffect* effect, DrawPass drawModes)
 {
@@ -1186,7 +1206,9 @@ void Particles::DrawParticles(RenderContextBatch& renderContextBatch, ParticleEf
             if (!emitter || !emitter->IsLoaded())
                 continue;
 
-            buffer->Emitter->GraphExecutorCPU.Draw(buffer->Emitter, effect, emitterData, renderContextBatch.GetMainContext(), worlds[(int32)emitter->SimulationSpace]);
+            Matrix world;
+            if (GetParticleDrawTransform(emitterData, emitter->SimulationSpace, viewOrigin, worlds, world))
+                buffer->Emitter->GraphExecutorCPU.Draw(buffer->Emitter, effect, emitterData, renderContextBatch.GetMainContext(), world);
         }
     }
 
@@ -1208,7 +1230,8 @@ void Particles::DrawParticles(RenderContextBatch& renderContextBatch, ParticleEf
         if (!emitter || !emitter->IsLoaded())
             continue;
 
-        drawCall.World = worlds[(int32)emitter->SimulationSpace];
+        if (!GetParticleDrawTransform(emitterData, emitter->SimulationSpace, viewOrigin, worlds, drawCall.World))
+            continue;
         drawCall.Particle.Particles = buffer;
 
         // Check if need to render any module
@@ -1289,11 +1312,13 @@ void Particles::DrawParticles(RenderContextBatch& renderContextBatch, ParticleEf
         switch (buffer->Mode)
         {
         case ParticlesSimulationMode::CPU:
-            DrawEmitterCPU(renderContextBatch, buffer, drawCall, viewsDrawModes, staticFlags, bounds, renderModulesIndices, sortOrder);
+            DrawEmitterCPU(renderContextBatch, buffer, drawCall, viewsDrawModes, staticFlags, bounds, renderModulesIndices, sortOrder,
+                emitter->SimulationSpace == ParticlesSimulationSpace::World && emitterData.SimulationOrigin.IsInitialized());
             break;
 #if COMPILE_WITH_GPU_PARTICLES
         case ParticlesSimulationMode::GPU:
-            DrawEmitterGPU(renderContextBatch, buffer, drawCall, viewsDrawModes, staticFlags, bounds, renderModulesIndices, sortOrder);
+            DrawEmitterGPU(renderContextBatch, buffer, drawCall, viewsDrawModes, staticFlags, bounds, renderModulesIndices, sortOrder,
+                emitter->SimulationSpace == ParticlesSimulationSpace::World && emitterData.SimulationOrigin.IsInitialized());
             break;
 #endif
         }
@@ -1341,6 +1366,14 @@ void UpdateGPU(RenderTask* task, GPUContext* context)
         ParticleEmitter* Emitter;
         int32 EmitterIndex;
         ParticleEmitterInstance* Data;
+        Float3 EffectPosition;
+        Float3 RebaseOffset;
+        Float3 OriginToPreviousView;
+        Float3 EffectWorldDirection;
+        ParticleSimulationOrigin PlannedOrigin;
+        int32 DeferredSpawnCount;
+        bool HasOriginToPreviousView;
+        bool OriginRelative;
 
         bool operator<(const GPUSim& other) const
         {
@@ -1375,15 +1408,75 @@ void UpdateGPU(RenderTask* task, GPUContext* context)
             ParticleEmitterInstance& data = instance.Emitters[emitterIndex];
             if (!data.Buffer)
                 continue;
+            const bool originRelative = emitter->SimulationSpace == ParticlesSimulationSpace::World && data.SimulationOrigin.IsInitialized();
+            ParticleSimulationOrigin plannedOrigin = data.SimulationOrigin;
+            Float3 rebaseOffset = Float3::Zero;
+            Float3 effectPosition = Float3::Zero;
+            const Double3 targetOrigin(effect->GetPosition());
+            const bool canRebase = !originRelative || data.SimulationOrigin.TryPlanGPURebase(targetOrigin, ParticleOriginRebaseDistance, ParticleGPURebaseMaxMovement, plannedOrigin, rebaseOffset);
+            if (originRelative && !plannedOrigin.TryGetRelativePosition(targetOrigin, effectPosition))
+            {
+                if (!data.OriginInvalidPositionWarning)
+                    LOG(Warning, "Large-world GPU particle simulation cannot update emitter {0}: the effect position is outside its simulation frame's float range.", emitter->ToString());
+                data.OriginInvalidPositionWarning = true;
+                continue;
+            }
+            Float3 effectWorldDirection = Float3::Zero;
+            if (originRelative && emitter->GPU.SupportsOriginWorldDirection &&
+                !ParticleSimulationOrigin::TryGetWorldDirection(targetOrigin, false, effectWorldDirection))
+            {
+                if (!data.OriginInvalidPositionWarning)
+                    LOG(Warning, "Large-world GPU particle emitter {0} cannot compute a world direction from its effect position.", emitter->ToString());
+                data.OriginInvalidPositionWarning = true;
+                continue;
+            }
+            Float3 originToPreviousView = Float3::Zero;
+            bool hasOriginToPreviousView = false;
+            bool invalidPreviousView = false;
+            if (originRelative)
+            {
+                for (const auto module : emitter->Graph.UpdateModules)
+                {
+                    if (module->TypeID != 334)
+                        continue;
+                    if (const auto viewTask = effect->GetRenderTask())
+                    {
+                        if (!plannedOrigin.TryGetViewTranslation(Double3(viewTask->View.PrevOrigin), originToPreviousView))
+                        {
+                            if (!data.OriginInvalidPositionWarning)
+                                LOG(Warning, "Large-world GPU particle emitter {0} cannot update depth collision: its origin is outside the previous view's float range.", emitter->ToString());
+                            data.OriginInvalidPositionWarning = true;
+                            invalidPreviousView = true;
+                            break;
+                        }
+                        hasOriginToPreviousView = true;
+                    }
+                    break;
+                }
+                if (invalidPreviousView)
+                    continue;
+            }
+            int32 deferredSpawnCount = 0;
+            if (!canRebase)
+            {
+                if (!data.OriginRebaseWarning)
+                    LOG(Warning, "Large-world GPU particle emitter {0} cannot rebase at the current position. New particles are deferred until the origin can move or the simulation is reset.", emitter->ToString());
+                data.OriginRebaseWarning = true;
+                deferredSpawnCount = data.GPU.SpawnCount;
+                data.GPU.SpawnCount = 0;
+            }
             ASSERT(emitter->Capacity != 0 && emitter->Graph.Layout.Size != 0);
             if (!emitter->GPU.CanSim(emitter, data))
             {
+                if (!canRebase)
+                    data.GPU.SpawnCount = deferredSpawnCount;
                 // Emitters that are culled still might need to clear the particle counter (used for indirect draws)
                 if (data.Buffer->GPU.PendingClear)
                     emitter->GPU.PreSim(context, emitter, effect, emitterIndex, data);
                 continue;
             }
-            sims.Add({ effect, emitter, emitterIndex, &data });
+            sims.Add({ effect, emitter, emitterIndex, &data, effectPosition, rebaseOffset, originToPreviousView, effectWorldDirection, plannedOrigin,
+                deferredSpawnCount, hasOriginToPreviousView, originRelative });
         }
     }
     GpuUpdateList.Clear();
@@ -1422,7 +1515,9 @@ void UpdateGPU(RenderTask* task, GPUContext* context)
 
         for (GPUSim& sim : sims)
         {
-            sim.Emitter->GPU.Sim(context, sim.Emitter, sim.Effect, sim.EmitterIndex, *sim.Data);
+            sim.Emitter->GPU.Sim(context, sim.Emitter, sim.Effect, sim.EmitterIndex, *sim.Data,
+                sim.OriginRelative ? &sim.EffectPosition : nullptr, sim.RebaseOffset,
+                sim.HasOriginToPreviousView ? &sim.OriginToPreviousView : nullptr, sim.EffectWorldDirection);
         }
     }
 
@@ -1443,6 +1538,9 @@ void UpdateGPU(RenderTask* task, GPUContext* context)
         for (GPUSim& sim : sims)
         {
             sim.Emitter->GPU.PostSim(context, sim.Emitter, sim.Effect, sim.EmitterIndex, *sim.Data);
+            sim.Data->GPU.SpawnCount = sim.DeferredSpawnCount;
+            if (sim.OriginRelative)
+                sim.Data->SimulationOrigin = sim.PlannedOrigin;
         }
     }
 
@@ -1593,6 +1691,25 @@ void ParticleManagerService::Dispose()
     SAFE_DELETE(Particles::System);
 }
 
+namespace
+{
+    const Char* GetOriginGraphIssueText(ParticleOriginGraphIssue issue)
+    {
+        switch (issue)
+        {
+        case ParticleOriginGraphIssue::NotWorldSpace: return TEXT("not a world-space graph");
+        case ParticleOriginGraphIssue::MalformedGraph: return TEXT("malformed graph");
+        case ParticleOriginGraphIssue::UnsupportedModule: return TEXT("unsupported module or sort mode");
+        case ParticleOriginGraphIssue::MissingPositionInput: return TEXT("missing position input");
+        case ParticleOriginGraphIssue::UnsupportedPositionDefault: return TEXT("GPU position inputs must be connected to Effect Position or an expression based on it");
+        case ParticleOriginGraphIssue::UnsupportedPositionInput: return TEXT("unsupported position input; use an unconnected default or Effect Position plus/minus an offset");
+        case ParticleOriginGraphIssue::UnsupportedValueInput: return TEXT("unsupported connected value expression");
+        case ParticleOriginGraphIssue::MissingPositionInitializer: return TEXT("missing position initializer");
+        default: return TEXT("unknown graph validation error");
+        }
+    }
+}
+
 void ParticlesSystem::Job(int32 index)
 {
     PROFILE_CPU_NAMED("Particles.Job");
@@ -1634,14 +1751,9 @@ void ParticlesSystem::Job(int32 index)
     if (!Editor::IsPlayMode)
         useTimeScale = false;
 #endif
-    float dt = useTimeScale ? DeltaTime : UnscaledDeltaTime;
-    float t = useTimeScale ? Time : UnscaledTime;
-    const float lastUpdateTime = instance.LastUpdateTime;
-    if (lastUpdateTime > 0 && t > lastUpdateTime)
-    {
-        dt = t - lastUpdateTime;
-    }
-    else if (lastUpdateTime < 0)
+    const double t = useTimeScale ? Time : UnscaledTime;
+    float dt = instance.GetUpdateDeltaTime(t, useTimeScale ? DeltaTime : UnscaledDeltaTime);
+    if (instance.LastUpdateTime < 0.0)
     {
         // Update bounds after first system update
         updateBounds = true;
@@ -1705,13 +1817,144 @@ void ParticlesSystem::Job(int32 index)
         // Calculate new time position
         const float startTime = (float)track.AsEmitter.StartFrame / fps;
         const float durationTime = (float)track.AsEmitter.DurationFrames / fps;
-        const bool canSpawn = startTime <= instance.Time && instance.Time <= startTime + durationTime && effect->CanSpawn;
+        bool canSpawn = startTime <= instance.Time && instance.Time <= startTime + durationTime && effect->CanSpawn;
 
         // Update instance data
         data.Sync(effect->Instance, particleSystem, track.AsEmitter.Index);
+        const bool useOrigin = effect->GetUseLargeWorldSimulation() && emitter->SimulationSpace == ParticlesSimulationSpace::World;
+        if (useOrigin && !data.OriginGraphValidated)
+        {
+            data.OriginGraphValidated = true;
+            if (emitter->SimulationMode != ParticlesSimulationMode::CPU && emitter->SimulationMode != ParticlesSimulationMode::GPU)
+            {
+                data.OriginGraphRejected = true;
+                LOG(Error, "Large-world particle simulation cannot run emitter {0}: unsupported simulation mode. The emitter will be skipped.", emitter->ToString());
+            }
+#if !COMPILE_WITH_GPU_PARTICLES
+            else if (emitter->SimulationMode == ParticlesSimulationMode::GPU)
+            {
+                data.OriginGraphRejected = true;
+                LOG(Error, "Large-world particle simulation cannot run emitter {0}: GPU particle simulation is unavailable. The emitter will be skipped.", emitter->ToString());
+            }
+#else
+            else if (emitter->SimulationMode == ParticlesSimulationMode::GPU && !emitter->GPU.SupportsOriginRebase)
+            {
+                data.OriginGraphRejected = true;
+                LOG(Error, "Large-world GPU particle simulation cannot run emitter {0}: its GPU shader must be regenerated with the current engine version.", emitter->ToString());
+            }
+#endif
+            else if (emitter->Graph.GetPositionAttributeOffset() < 0 ||
+                     emitter->Graph.GetPositionAttributeOffset() != emitter->Graph.Layout.FindAttributeOffset(TEXT("Position"), ParticleAttribute::ValueTypes::Float3, -1))
+            {
+                data.OriginGraphRejected = true;
+                LOG(Error, "Large-world particle simulation cannot run emitter {0}: a Float3 Position attribute is required. The emitter will be skipped.", emitter->ToString());
+            }
+            else
+            {
+                bool supportsWorldDirection = true;
+#if COMPILE_WITH_GPU_PARTICLES
+                if (emitter->SimulationMode == ParticlesSimulationMode::GPU)
+                    supportsWorldDirection = emitter->GPU.SupportsOriginWorldDirection;
+#endif
+                const auto validation = emitter->SimulationMode == ParticlesSimulationMode::CPU
+                    ? emitter->Graph.ValidateOriginRelativeCPU() : emitter->Graph.ValidateOriginRelativeGPU(supportsWorldDirection);
+                if (validation.Issue != ParticleOriginGraphIssue::None)
+                {
+                    if (IsParticleOriginGraphFatal(validation.Issue))
+                    {
+                        data.OriginGraphRejected = true;
+                        LOG(Error, "Large-world particle simulation cannot run emitter {0}: {1} (node {2}, box {3}). The emitter will be skipped.",
+                            emitter->ToString(), GetOriginGraphIssueText(validation.Issue), validation.NodeId, validation.BoxId);
+                    }
+                    else
+                    {
+                        LOG(Warning, "Large-world particle emitter {0} will run, but its graph may behave differently in the origin-relative frame: {1} (node {2}, box {3}).",
+                            emitter->ToString(), GetOriginGraphIssueText(validation.Issue), validation.NodeId, validation.BoxId);
+                    }
+                }
+            }
+        }
+        if (useOrigin && data.OriginGraphRejected)
+            continue;
         if (!data.Buffer)
         {
             data.Buffer = Particles::AcquireParticleBuffer(emitter);
+            if (!data.Buffer)
+                continue;
+        }
+        bool suspendSpawning = false;
+        if (useOrigin)
+        {
+            const Double3 targetOrigin(effect->GetPosition());
+            if (targetOrigin.IsNanOrInfinity())
+            {
+                if (!data.OriginInvalidPositionWarning)
+                    LOG(Warning, "Large-world particle simulation cannot update emitter {0}: the effect position is invalid.", emitter->ToString());
+                data.OriginInvalidPositionWarning = true;
+                continue;
+            }
+            if (!data.SimulationOrigin.IsInitialized())
+            {
+                bool isEmpty = data.Buffer->Mode == ParticlesSimulationMode::CPU && data.Buffer->CPU.Count == 0;
+#if COMPILE_WITH_GPU_PARTICLES
+                if (data.Buffer->Mode == ParticlesSimulationMode::GPU)
+                    isEmpty = data.Buffer->GPU.PendingClear;
+#endif
+                if (!isEmpty || !data.SimulationOrigin.Initialize(targetOrigin))
+                {
+                    data.OriginGraphRejected = true;
+                    LOG(Error, "Large-world particle simulation cannot initialize emitter {0}: the origin or particle buffer is invalid. The emitter will be skipped until reset.", emitter->ToString());
+                    continue;
+                }
+            }
+            if (data.Buffer->Mode == ParticlesSimulationMode::CPU)
+            {
+                data.OriginInvalidPositionWarning = false;
+                // 16384 world units keeps nearby offsets precise; reject a rebase that loses more than 0.001 unit per axis.
+                bool rebased = false;
+                if (!data.SimulationOrigin.TryMaintainCPU(*data.Buffer, emitter->Graph.GetPositionAttributeOffset(), targetOrigin, ParticleOriginRebaseDistance, 0.001, rebased))
+                {
+                    if (!data.OriginRebaseWarning)
+                    {
+                        LOG(Warning, "Large-world particle simulation could not safely rebase emitter {0}. Spawning is suspended until its live particles can be rebased or the simulation is reset.", emitter->ToString());
+                        data.OriginRebaseWarning = true;
+                    }
+                    canSpawn = false;
+                    suspendSpawning = true;
+                }
+                else
+                {
+                    data.OriginRebaseWarning = false;
+                }
+            }
+            else
+            {
+                bool rebased = false;
+                const bool maintained = data.SimulationOrigin.TryMaintainGPUWhenEmpty(*data.Buffer, targetOrigin, ParticleOriginRebaseDistance, rebased);
+                ParticleSimulationOrigin plannedOrigin;
+                Float3 rebaseOffset;
+                const bool canRebase = maintained || data.SimulationOrigin.TryPlanGPURebase(targetOrigin, ParticleOriginRebaseDistance, ParticleGPURebaseMaxMovement, plannedOrigin, rebaseOffset);
+                Float3 relativePosition;
+                if (!data.SimulationOrigin.TryGetRelativePosition(targetOrigin, relativePosition))
+                {
+                    if (!data.OriginInvalidPositionWarning)
+                        LOG(Warning, "Large-world GPU particle simulation cannot update emitter {0}: the effect position is outside its simulation frame's float range.", emitter->ToString());
+                    data.OriginInvalidPositionWarning = true;
+                    continue;
+                }
+                data.OriginInvalidPositionWarning = false;
+                if (!canRebase)
+                {
+                    if (!data.OriginRebaseWarning)
+                        LOG(Warning, "Large-world GPU particle emitter {0} moved too far to rebase live particles in one update. Spawning is suspended; existing particles keep updating. Reset the simulation to move the origin immediately.", emitter->ToString());
+                    data.OriginRebaseWarning = true;
+                    canSpawn = false;
+                }
+                else
+                {
+                    data.OriginRebaseWarning = false;
+                }
+            }
         }
         data.Time += dt;
 
@@ -1719,9 +1962,14 @@ void ParticlesSystem::Job(int32 index)
         switch (emitter->SimulationMode)
         {
         case ParticlesSimulationMode::CPU:
+        {
+            const int32 pendingSpawnCount = data.CustomSpawnCount;
             emitter->GraphExecutorCPU.Update(emitter, effect, data, dt, canSpawn);
+            if (suspendSpawning)
+                data.CustomSpawnCount = pendingSpawnCount;
             updateBounds |= emitter->UseAutoBounds;
             break;
+        }
 #if COMPILE_WITH_GPU_PARTICLES
         case ParticlesSimulationMode::GPU:
             emitter->GPU.Update(emitter, effect, data, dt, canSpawn);
@@ -1762,8 +2010,8 @@ void ParticlesSystem::Execute(TaskGraph* graph)
     const auto& tickData = Time::Update;
     DeltaTime = tickData.DeltaTime.GetTotalSeconds();
     UnscaledDeltaTime = tickData.UnscaledDeltaTime.GetTotalSeconds();
-    Time = tickData.Time.GetTotalSeconds();
-    UnscaledTime = tickData.UnscaledTime.GetTotalSeconds();
+    Time = tickData.Time.GetTotalMilliseconds() * 0.001;
+    UnscaledTime = tickData.UnscaledTime.GetTotalMilliseconds() * 0.001;
 
     // Schedule work to update all particles in async
     Function<void(int32)> job;

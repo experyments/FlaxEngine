@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Engine/Core/Math/Vector3.h"
 #include "Engine/Visject/GraphParameter.h"
 
 class ParticleSystemInstance;
@@ -9,6 +10,77 @@ class ParticleBuffer;
 class ParticleSystem;
 class ParticleEmitter;
 class GPUBuffer;
+
+/// <summary>
+/// Reference frame for world-oriented particle positions stored as float offsets. The origin is independent of the
+/// emitter rotation and any render view. Subtract the origin in double precision before converting positions to floats.
+/// </summary>
+class FLAXENGINE_API ParticleSimulationOrigin
+{
+    Double3 _origin = Double3::Zero;
+    bool _initialized = false;
+
+public:
+    bool IsInitialized() const { return _initialized; }
+    const Double3& GetOrigin() const { return _origin; }
+
+    /// <summary>Computes a world-origin direction without overflowing at large coordinates. Returns false for non-finite input.</summary>
+    static bool TryGetWorldDirection(const Double3& worldPosition, bool preserveSmallMagnitude, Float3& direction);
+
+    /// <summary>Initializes an empty simulation frame. Returns false if already initialized or the origin is invalid.</summary>
+    bool Initialize(const Double3& origin);
+
+    /// <summary>Clears the frame after its particle buffer has been discarded.</summary>
+    void Clear();
+
+    /// <summary>Converts a world position to a float offset, failing if the frame or result is invalid.</summary>
+    bool TryGetRelativePosition(const Double3& worldPosition, Float3& relativePosition) const;
+
+    /// <summary>Converts a position represented as a world origin and float offset without first adding them in world space.</summary>
+    bool TryGetRelativePosition(const Double3& worldOrigin, const Float3& worldOffset, Float3& relativePosition) const;
+
+    /// <summary>Computes the float translation from this frame to a view origin using double-precision subtraction.</summary>
+    bool TryGetViewTranslation(const Double3& viewOrigin, Float3& translation) const;
+
+    /// <summary>Converts a simulation-frame position to a view-relative position before rounding to float.</summary>
+    bool TryGetViewPosition(const Float3& relativePosition, const Double3& viewOrigin, Float3& viewPosition) const;
+
+    /// <summary>
+    /// Rebases live CPU particle positions without modifying the buffer on failure. The caller must exclusively own the buffer
+    /// and supply the byte offset of its Float3 position attribute. Rejects any rebase whose per-axis position error exceeds
+    /// maxPositionError (in world units). GPU buffers and other position-valued attributes require separate handling.
+    /// </summary>
+    bool TryRebaseCPU(ParticleBuffer& buffer, int32 positionOffset, const Double3& newOrigin, double maxPositionError);
+
+    /// <summary>
+    /// Moves the frame to targetOrigin only when its per-axis distance exceeds rebaseDistance. Both distances are in world
+    /// units. On success, rebased indicates whether the frame changed; on failure the frame, buffer, and output are unchanged.
+    /// The caller must exclusively own the CPU buffer and handle all other position-valued simulation state.
+    /// </summary>
+    bool TryMaintainCPU(ParticleBuffer& buffer, int32 positionOffset, const Double3& targetOrigin, double rebaseDistance,
+                        double maxPositionError, bool& rebased);
+
+    /// <summary>
+    /// Moves a GPU simulation frame without touching particle data, only when the buffer is pending clear or its
+    /// conservative live-particle upper bound is zero. The caller must exclusively own the emitter state and ensure
+    /// no other position-valued state needs conversion. Returns false without changing the frame on failure.
+    /// </summary>
+    bool TryRebaseEmptyGPU(const ParticleBuffer& buffer, const Double3& newOrigin);
+
+    /// <summary>
+    /// Moves an empty GPU frame only when targetOrigin exceeds the per-axis rebaseDistance. On failure the frame and
+    /// rebased output remain unchanged. A nonzero particle-count upper bound can prevent rebasing even after particles die.
+    /// </summary>
+    bool TryMaintainGPUWhenEmpty(const ParticleBuffer& buffer, const Double3& targetOrigin, double rebaseDistance, bool& rebased);
+
+    /// <summary>
+    /// Plans a live GPU rebase without modifying this frame. The returned offset translates old-frame positions into
+    /// the planned frame. The caller must commit the planned frame only after dispatching the matching buffer update.
+    /// This does not validate individual GPU particle positions or guarantee a particular rounding error.
+    /// </summary>
+    bool TryPlanGPURebase(const Double3& targetOrigin, double rebaseDistance, double maxMovement,
+                          ParticleSimulationOrigin& planned, Float3& positionOffset) const;
+};
 
 /// <summary>
 /// Particle system parameter.
@@ -72,6 +144,19 @@ public:
     /// The external amount of the particles to spawn.
     /// </summary>
     int32 CustomSpawnCount = 0;
+
+    /// <summary>
+    /// Internal reference frame for origin-relative world-space simulation. An initialized frame means world-space particle
+    /// positions are offsets from this origin, while directions remain world-oriented. CPU module position defaults are
+    /// absolute world positions; GPU position inputs must be connected. Connected position expressions produce offsets in
+    /// this frame. Position-valued parameters and custom attributes require special handling when rebasing.
+    /// </summary>
+    ParticleSimulationOrigin SimulationOrigin;
+
+    bool OriginGraphValidated = false;
+    bool OriginGraphRejected = false;
+    bool OriginRebaseWarning = false;
+    bool OriginInvalidPositionWarning = false;
 
     struct
     {
@@ -140,7 +225,14 @@ public:
     /// <summary>
     /// The last game time when particle system was updated. Value -1 indicates no previous updates.
     /// </summary>
-    float LastUpdateTime = -1;
+    double LastUpdateTime = -1.0;
+
+    /// <summary>Computes elapsed simulation time without rounding absolute timestamps to float first.</summary>
+    float GetUpdateDeltaTime(double currentTime, float fallbackDeltaTime) const
+    {
+        return LastUpdateTime > 0.0 && currentTime > LastUpdateTime
+            ? (float)(currentTime - LastUpdateTime) : fallbackDeltaTime;
+    }
 
     /// <summary>
     /// The particle system emitters data (one per emitter instance).

@@ -54,8 +54,9 @@ public:
     /// <param name="renderContext">The rendering context.</param>
     /// <param name="context">The GPU context.</param>
     /// <param name="atmosphereOnly">For a planet sky, omit the sun disk and space background.</param>
+    /// <param name="capturePosition">Optional world-space position for a separate atmosphere-only capture.</param>
     /// <returns>Rendered cubemap or null if not ready or failed.</returns>
-    GPUTextureView* RenderSkybox(RenderContext& renderContext, GPUContext* context, bool atmosphereOnly = false);
+    GPUTextureView* RenderSkybox(RenderContext& renderContext, GPUContext* context, bool atmosphereOnly = false, const Vector3* capturePosition = nullptr);
 
 #if GPU_ENABLE_DEVELOPMENT
     // Temporary cache for faster debug previews drawing (used only during frame rendering).

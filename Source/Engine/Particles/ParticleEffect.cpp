@@ -248,7 +248,7 @@ void ParticleEffect::SetTime(float time)
 
 float ParticleEffect::GetLastUpdateTime() const
 {
-    return Instance.LastUpdateTime;
+    return (float)Instance.LastUpdateTime;
 }
 
 void ParticleEffect::SetLastUpdateTime(float time)
@@ -276,6 +276,16 @@ void ParticleEffect::ResetSimulation()
     Instance.ClearState();
 }
 
+void ParticleEffect::SetUseLargeWorldSimulation(bool value)
+{
+    if (_useLargeWorldSimulation == value)
+        return;
+    CacheModifiedParameters();
+    _useLargeWorldSimulation = value;
+    ResetSimulation();
+    ApplyModifiedParameters();
+}
+
 void ParticleEffect::UpdateSimulation(bool singleFrame)
 {
     // Skip if need to
@@ -289,7 +299,7 @@ void ParticleEffect::UpdateSimulation(bool singleFrame)
     _lastUpdateFrame = Engine::UpdateCount;
     _lastMinDstSqr = MAX_Real;
     if (singleFrame)
-        Instance.LastUpdateTime = (UseTimeScale ? Time::Update.Time : Time::Update.UnscaledTime).GetTotalSeconds();
+        Instance.LastUpdateTime = (UseTimeScale ? Time::Update.Time : Time::Update.UnscaledTime).GetTotalMilliseconds() * 0.001;
     Particles::UpdateEffect(this);
 }
 
@@ -465,7 +475,7 @@ void ParticleEffect::Update()
     if (!_isPlaying)
     {
         // Move update timer forward while paused for correct delta time after unpause
-        Instance.LastUpdateTime = (UseTimeScale ? Time::Update.Time : Time::Update.UnscaledTime).GetTotalSeconds();
+        Instance.LastUpdateTime = (UseTimeScale ? Time::Update.Time : Time::Update.UnscaledTime).GetTotalMilliseconds() * 0.001;
         return;
     }
 
@@ -481,7 +491,7 @@ void ParticleEffect::Update()
         if (!Editor::IsPlayMode && IsDuringPlay())
             useTimeScale = false;
 #endif
-        const float time = (useTimeScale ? Time::Update.Time : Time::Update.UnscaledTime).GetTotalSeconds();
+        const double time = (useTimeScale ? Time::Update.Time : Time::Update.UnscaledTime).GetTotalMilliseconds() * 0.001;
         if (time - Instance.LastUpdateTime < FixedTimestep)
             return;
     }
@@ -713,6 +723,7 @@ void ParticleEffect::Serialize(SerializeStream& stream, const void* otherObj)
     }
 
     SERIALIZE(ParticleSystem);
+    SERIALIZE_MEMBER(UseLargeWorldSimulation, _useLargeWorldSimulation);
     SERIALIZE(UpdateMode);
     SERIALIZE(FixedTimestep);
     SERIALIZE(SimulationSpeed);
@@ -728,6 +739,10 @@ void ParticleEffect::Deserialize(DeserializeStream& stream, ISerializeModifier* 
 {
     // Base
     Actor::Deserialize(stream, modifier);
+
+    bool useLargeWorldSimulation = _useLargeWorldSimulation;
+    DESERIALIZE_MEMBER(UseLargeWorldSimulation, useLargeWorldSimulation);
+    SetUseLargeWorldSimulation(useLargeWorldSimulation);
 
     PROFILE_MEM(Particles);
     const auto overridesMember = stream.FindMember("Overrides");

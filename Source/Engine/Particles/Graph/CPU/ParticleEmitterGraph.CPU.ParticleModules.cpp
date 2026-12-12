@@ -1,6 +1,7 @@
 // Copyright (c) Wojciech Figat. All rights reserved.
 
 #include "ParticleEmitterGraph.CPU.h"
+#include "Engine/Particles/ParticleEmitter.h"
 #include "Engine/Core/Random.h"
 #include "Engine/Core/Math/Vector2.h"
 #include "Engine/Core/Math/Vector3.h"
@@ -56,6 +57,23 @@ namespace
             return VariantType::Pointer;
         }
     }
+}
+
+ParticleEmitterGraphCPUExecutor::Value ParticleEmitterGraphCPUExecutor::GetPositionValue(Box* box, int32 defaultValueBoxIndex)
+{
+    auto& context = *Context.Get();
+    if (!box->HasConnection() && context.Emitter->SimulationSpace == ParticlesSimulationSpace::World && context.Data->SimulationOrigin.IsInitialized())
+    {
+        const Value value = GetValue(box, defaultValueBoxIndex);
+        Float3 position;
+        if (!context.Data->SimulationOrigin.TryGetRelativePosition((Double3)value, position))
+        {
+            OnError(box->GetParent<Node>(), box, TEXT("World position is outside the particle simulation frame's float range."));
+            return Value::Zero;
+        }
+        return position;
+    }
+    return GetValue(box, defaultValueBoxIndex);
 }
 
 int32 ParticleEmitterGraphCPUExecutor::ProcessSpawnModule(int32 index)
@@ -257,7 +275,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto stickForceBox = node->GetBox(5);
 
 #define INPUTS_FETCH() \
-	const Float3 sphereCenter = (Float3)GetValue(sphereCenterBox, 2); \
+	const Float3 sphereCenter = (Float3)GetPositionValue(sphereCenterBox, 2); \
 	const float sphereRadius = (float)GetValue(sphereRadiusBox, 3); \
 	const float attractionSpeed = (float)GetValue(attractionSpeedBox, 4); \
 	const float attractionForce = (float)GetValue(attractionForceBox, 5); \
@@ -313,7 +331,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto sign = (bool)node->Values[4] ? -1.0f : 1.0f;
 
 #define INPUTS_FETCH() \
-	const Float3 sphereCenter = (Float3)GetValue(sphereCenterBox, 2); \
+    const Float3 sphereCenter = (Float3)GetPositionValue(sphereCenterBox, 2); \
 	const float sphereRadius = (float)GetValue(sphereRadiusBox, 3); \
 	const float sphereRadiusSqr = sphereRadius * sphereRadius
 #define LOGIC() \
@@ -362,7 +380,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto invert = (bool)node->Values[4];
 
 #define INPUTS_FETCH() \
-	const Float3 boxCenter = (Float3)GetValue(boxCenterBox, 2); \
+    const Float3 boxCenter = (Float3)GetPositionValue(boxCenterBox, 2); \
 	const Float3 boxSize = (Float3)GetValue(boxSizeBox, 3)
 #define LOGIC() \
 	Float3 dir = *(Float3*)positionPtr - boxCenter; \
@@ -503,9 +521,11 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto intensityBox = node->GetBox(4);
         auto octavesCountBox = node->GetBox(5);
 
-        const Float3 fieldPosition = (Float3)GetValue(node->GetBox(0), 2);
+        const Float3 fieldPosition = (Float3)GetPositionValue(node->GetBox(0), 2);
         const Float3 fieldRotation = (Float3)GetValue(node->GetBox(1), 3);
         const Float3 fieldScale = (Float3)GetValue(node->GetBox(2), 4);
+        // A force is a direction and must not pick up the simulation origin's translation.
+        const bool originRelative = context.Emitter->SimulationSpace == ParticlesSimulationSpace::World && context.Data->SimulationOrigin.IsInitialized();
 
         // Note: no support for per-particle transformation
         Matrix fieldTransformMatrix, invFieldTransformMatrix;
@@ -520,7 +540,11 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
 #define LOGIC() \
 	Float3 vectorFieldUVW = Float3::Transform(*((Float3*)positionPtr), invFieldTransformMatrix); \
 	Float3 force = Noise::CustomNoise3D(vectorFieldUVW + 0.5f, octavesCount, roughness); \
-    force = Float3::Transform(force, fieldTransformMatrix) * intensity; \
+    if (originRelative) \
+        Float3::TransformNormal(force, fieldTransformMatrix, force); \
+    else \
+        force = Float3::Transform(force, fieldTransformMatrix); \
+    force *= intensity; \
     *((Float3*)velocityPtr) += force * (context.DeltaTime / Math::Max(*(float*)massPtr, ZeroTolerance)); \
     positionPtr += stride; \
     velocityPtr += stride; \
@@ -563,14 +587,14 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
             for (int32 particleIndex = particlesStart; particleIndex < particlesEnd; particleIndex++)
             {
                 context.ParticleIndex = particleIndex;
-                value = GetValue(box, 4).Cast(type);
+                value = (node->Attributes[0] == _graph._attrPosition && _graph._attrPosition != -1 ? GetPositionValue(box, 4) : GetValue(box, 4)).Cast(type);
                 Platform::MemoryCopy(dataPtr, &value.AsPointer, dataSize);
                 dataPtr += stride;
             }
         }
         else
         {
-            const Value value = GetValue(box, 4).Cast(type);
+            const Value value = (node->Attributes[0] == _graph._attrPosition && _graph._attrPosition != -1 ? GetPositionValue(box, 4) : GetValue(box, 4)).Cast(type);
             for (int32 particleIndex = particlesStart; particleIndex < particlesEnd; particleIndex++)
             {
                 Platform::MemoryCopy(dataPtr, &value.AsPointer, dataSize);
@@ -621,14 +645,14 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
             for (int32 particleIndex = particlesStart; particleIndex < particlesEnd; particleIndex++)
             {
                 context.ParticleIndex = particleIndex;
-                value = GetValue(box, 2).Cast(type);
+                value = (node->TypeID == 250 || node->TypeID == 350 ? GetPositionValue(box, 2) : GetValue(box, 2)).Cast(type);
                 Platform::MemoryCopy(dataPtr, &value.AsPointer, dataSize);
                 dataPtr += stride;
             }
         }
         else
         {
-            const Value value = GetValue(box, 2).Cast(type);
+            const Value value = (node->TypeID == 250 || node->TypeID == 350 ? GetPositionValue(box, 2) : GetValue(box, 2)).Cast(type);
             for (int32 particleIndex = particlesStart; particleIndex < particlesEnd; particleIndex++)
             {
                 Platform::MemoryCopy(dataPtr, &value.AsPointer, dataSize);
@@ -650,7 +674,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto arcBox = node->GetBox(2);
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const float radius = (float)GetValue(radiusBox, 3); \
 	const float arc = (float)GetValue(arcBox, 4) * DegreesToRadians
 #define LOGIC() \
@@ -695,7 +719,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto sizeBox = node->GetBox(1);
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const Float2 size = (Float2)GetValue(sizeBox, 3);
 #define LOGIC() \
 	*(Float3*)positionPtr = Float3((RAND - 0.5f) * size.X, 0.0f, (RAND - 0.5f) * size.Y) + center; \
@@ -735,7 +759,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto arcBox = node->GetBox(2);
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const float radius = (float)GetValue(radiusBox, 3); \
 	const float arc = (float)GetValue(arcBox, 4) * DegreesToRadians
 #define LOGIC() \
@@ -779,7 +803,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto arcBox = node->GetBox(2);
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const float radius = (float)GetValue(radiusBox, 3); \
 	const float arc = (float)GetValue(arcBox, 4) * DegreesToRadians
 #define LOGIC() \
@@ -822,7 +846,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto sizeBox = node->GetBox(1);
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const Float3 size = (Float3)GetValue(sizeBox, 3);
 #define LOGIC() \
 	float areaXY = Math::Max(size.X * size.Y, ZeroTolerance); \
@@ -873,7 +897,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto sizeBox = node->GetBox(1);
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const Float3 size = (Float3)GetValue(sizeBox, 3);
 #define LOGIC() \
 	*(Float3*)positionPtr = size * (RAND3 - 0.5f) + center; \
@@ -914,7 +938,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto arcBox = node->GetBox(3);
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const float radius = (float)GetValue(radiusBox, 3); \
 	const float height = (float)GetValue(heightBox, 4); \
 	const float arc = (float)GetValue(arcBox, 5) * DegreesToRadians
@@ -958,8 +982,8 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto endBox = node->GetBox(1);
 
 #define INPUTS_FETCH() \
-	const Float3 start = (Float3)GetValue(startBox, 2); \
-	const Float3 end = (Float3)GetValue(endBox, 3);
+    const Float3 start = (Float3)GetPositionValue(startBox, 2); \
+    const Float3 end = (Float3)GetPositionValue(endBox, 3);
 #define LOGIC() \
 	*(Float3*)positionPtr = Math::Lerp(start, end, RAND); \
 	positionPtr += stride
@@ -999,7 +1023,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto arcBox = node->GetBox(3);
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const float radius = Math::Max((float)GetValue(radiusBox, 3), ZeroTolerance); \
 	const float thickness = (float)GetValue(thicknessBox, 4); \
 	const float arc = (float)GetValue(arcBox, 5) * DegreesToRadians
@@ -1063,7 +1087,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto arcBox = node->GetBox(2);
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const float radius = (float)GetValue(radiusBox, 3); \
 	const float arc = (float)GetValue(arcBox, 4) * DegreesToRadians
 #define LOGIC() \
@@ -1119,7 +1143,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto& arc = *(float*)&context.Data->CustomData[node->CustomDataOffset];
 
 #define INPUTS_FETCH() \
-	const Float3 center = (Float3)GetValue(centerBox, 2); \
+    const Float3 center = (Float3)GetPositionValue(centerBox, 2); \
 	const float rotationSpeed = (float)GetValue(rotationSpeedBox, 3); \
 	const float velocityScale = (float)GetValue(velocityScaleBox, 4); \
 	const float arcStep = rotationSpeed / (360.0f * DegreesToRadians)
@@ -1249,7 +1273,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto planeNormalBox = node->GetBox(6);
 #define INPUTS_FETCH() \
 	COLLISION_INPUTS_FETCH(); \
-	const Float3 planePosition = (Float3)GetValue(planePositionBox, 8); \
+    const Float3 planePosition = (Float3)GetPositionValue(planePositionBox, 8); \
 	const Float3 planeNormal = (Float3)GetValue(planeNormalBox, 9) * sign
 #define LOGIC() \
 	Float3 position = *(Float3*)positionPtr; \
@@ -1291,7 +1315,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto sphereRadiusBox = node->GetBox(6);
 #define INPUTS_FETCH() \
 	COLLISION_INPUTS_FETCH(); \
-	const Float3 spherePosition = (Float3)GetValue(spherePositionBox, 8); \
+    const Float3 spherePosition = (Float3)GetPositionValue(spherePositionBox, 8); \
 	const float sphereRadius = (float)GetValue(sphereRadiusBox, 9)
 #define LOGIC() \
 	Float3 position = *(Float3*)positionPtr; \
@@ -1336,7 +1360,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto boxSizeBox = node->GetBox(6);
 #define INPUTS_FETCH() \
 	COLLISION_INPUTS_FETCH(); \
-	const Float3 boxPosition = (Float3)GetValue(boxPositionBox, 8); \
+    const Float3 boxPosition = (Float3)GetPositionValue(boxPositionBox, 8); \
 	const Float3 boxSize = (Float3)GetValue(boxSizeBox, 9)
 #define LOGIC() \
 	Float3 position = *(Float3*)positionPtr; \
@@ -1397,7 +1421,7 @@ void ParticleEmitterGraphCPUExecutor::ProcessModule(ParticleEmitterGraphCPUNode*
         auto cylinderRadiusBox = node->GetBox(7);
 #define INPUTS_FETCH() \
 	COLLISION_INPUTS_FETCH(); \
-	const Float3 cylinderPosition = (Float3)GetValue(cylinderPositionBox, 8); \
+    const Float3 cylinderPosition = (Float3)GetPositionValue(cylinderPositionBox, 8); \
 	const float cylinderHeight = (float)GetValue(cylinderHeightBox, 9); \
 	const float cylinderRadius = (float)GetValue(cylinderRadiusBox, 10)
 #define LOGIC() \
@@ -1494,14 +1518,14 @@ void ParticleEmitterGraphCPUExecutor::DebugDrawModule(ParticleEmitterGraphCPUNod
     case 202: // Position (sphere surface)
     case 211: // Position (sphere volume)
     {
-        const Float3 center = transform.LocalToWorld((Float3)GetValue(node->GetBox(0), 2));
+        const Vector3 center = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(0), 2));
         const float radius = (float)GetValue(node->GetBox(1), 3);
         DEBUG_DRAW_WIRE_SPHERE(BoundingSphere(center, radius), colorPosition, 0.0f, true);
         break;
     }
     case 203: // Position (plane)
     {
-        const Float3 center = (Float3)GetValue(node->GetBox(0), 2);
+        const Float3 center = (Float3)GetPositionValue(node->GetBox(0), 2);
         const Float2 size = (Float2)GetValue(node->GetBox(1), 3);
         const Float3 halfExtent = Float3(size.X * 0.5f, 0.0f, size.Y * 0.5f);
         OrientedBoundingBox box(halfExtent, Transform(center));
@@ -1512,7 +1536,7 @@ void ParticleEmitterGraphCPUExecutor::DebugDrawModule(ParticleEmitterGraphCPUNod
     case 204: // Position (circle)
     case 205: // Position (disc)
     {
-        const Float3 center = transform.LocalToWorld((Float3)GetValue(node->GetBox(0), 2));
+        const Vector3 center = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(0), 2));
         const float radius = (float)GetValue(node->GetBox(1), 3);
         DEBUG_DRAW_WIRE_CYLINDER(center, transform.Orientation * Quaternion::Euler(90, 0, 0), radius, 0.0f, colorPosition, 0.0f, true);
         break;
@@ -1520,7 +1544,7 @@ void ParticleEmitterGraphCPUExecutor::DebugDrawModule(ParticleEmitterGraphCPUNod
     case 206: // Position (box surface)
     case 207: // Position (box volume)
     {
-        const Float3 center = (Float3)GetValue(node->GetBox(0), 2);
+        const Float3 center = (Float3)GetPositionValue(node->GetBox(0), 2);
         const Float3 size = (Float3)GetValue(node->GetBox(1), 3);
         OrientedBoundingBox box(size * 0.5f, Transform(center));
         box.Transform(transform);
@@ -1531,7 +1555,7 @@ void ParticleEmitterGraphCPUExecutor::DebugDrawModule(ParticleEmitterGraphCPUNod
     case 208:
     {
         const float height = (float)GetValue(node->GetBox(2), 4);
-        const Float3 center = transform.LocalToWorld((Float3)GetValue(node->GetBox(0), 2) + Float3(0, 0, height * 0.5f));
+        const Vector3 center = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(0), 2) + Float3(0, 0, height * 0.5f));
         const float radius = (float)GetValue(node->GetBox(1), 3);
         DEBUG_DRAW_WIRE_CYLINDER(center, transform.Orientation * Quaternion::Euler(90, 0, 0), radius, height, colorPosition, 0.0f, true);
         break;
@@ -1539,15 +1563,15 @@ void ParticleEmitterGraphCPUExecutor::DebugDrawModule(ParticleEmitterGraphCPUNod
     // Position (line)
     case 209:
     {
-        const Float3 start = transform.LocalToWorld((Float3)GetValue(node->GetBox(0), 2));
-        const Float3 end = transform.LocalToWorld((Float3)GetValue(node->GetBox(1), 3));
+        const Vector3 start = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(0), 2));
+        const Vector3 end = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(1), 3));
         DEBUG_DRAW_LINE(start, end, colorPosition, 0.0f, true);
         break;
     }
     // Position (torus)
     case 210:
     {
-        const Float3 center = transform.LocalToWorld((Float3)GetValue(node->GetBox(0), 2));
+        const Vector3 center = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(0), 2));
         const float radius = Math::Max((float)GetValue(node->GetBox(1), 3), ZeroTolerance);
         const float thickness = (float)GetValue(node->GetBox(2), 4);
         DEBUG_DRAW_WIRE_SPHERE(BoundingSphere(center, radius + thickness), colorPosition, 0.0f, true);
@@ -1556,14 +1580,14 @@ void ParticleEmitterGraphCPUExecutor::DebugDrawModule(ParticleEmitterGraphCPUNod
     // Position (spiral)
     case 214:
     {
-        const Float3 center = transform.LocalToWorld((Float3)GetValue(node->GetBox(0), 2));
+        const Vector3 center = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(0), 2));
         DEBUG_DRAW_WIRE_SPHERE(BoundingSphere(center, 5.0f), colorPosition, 0.0f, true);
         break;
     }
     // Collision (plane)
     case 330:
     {
-        const Float3 position = transform.LocalToWorld((Float3)GetValue(node->GetBox(5), 8));
+        const Vector3 position = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(5), 8));
         //const Float3 normal = transform.Orientation * (Float3)GetValue(node->GetBox(6), 9) * ((bool)node->Values[2] ? -1.0f : 1.0f);
         const Float3 extent(METERS_TO_UNITS(10), 0.001f, METERS_TO_UNITS(10));
         DEBUG_DRAW_BOX(BoundingBox(position - extent, position + extent), colorCollisionFill, 0.0f, true);
@@ -1573,7 +1597,7 @@ void ParticleEmitterGraphCPUExecutor::DebugDrawModule(ParticleEmitterGraphCPUNod
     // Collision (sphere)
     case 331:
     {
-        const Float3 position = transform.LocalToWorld((Float3)GetValue(node->GetBox(5), 8));
+        const Vector3 position = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(5), 8));
         const float radius = (float)GetValue(node->GetBox(6), 9);
         DEBUG_DRAW_SPHERE(BoundingSphere(position, radius), colorCollisionFill, 0.0f, true);
         DEBUG_DRAW_WIRE_SPHERE(BoundingSphere(position, radius), colorCollision, 0.0f, true);
@@ -1582,7 +1606,7 @@ void ParticleEmitterGraphCPUExecutor::DebugDrawModule(ParticleEmitterGraphCPUNod
     // Collision (box)
     case 332:
     {
-        const Float3 center = (Float3)GetValue(node->GetBox(5), 8);
+        const Float3 center = (Float3)GetPositionValue(node->GetBox(5), 8);
         const Float3 size = (Float3)GetValue(node->GetBox(6), 9);
         OrientedBoundingBox box(size * 0.5f, Transform(center));
         box.Transform(transform);
@@ -1594,7 +1618,7 @@ void ParticleEmitterGraphCPUExecutor::DebugDrawModule(ParticleEmitterGraphCPUNod
     case 333:
     {
         const float height = (float)GetValue(node->GetBox(6), 9);
-        const Float3 center = transform.LocalToWorld((Float3)GetValue(node->GetBox(5), 8) + Float3(0, 0, height * 0.5f));
+        const Vector3 center = transform.LocalToWorld((Float3)GetPositionValue(node->GetBox(5), 8) + Float3(0, 0, height * 0.5f));
         const float radius = (float)GetValue(node->GetBox(7), 10);
         DEBUG_DRAW_CYLINDER(center, transform.Orientation * Quaternion::Euler(90, 0, 0), radius, height, colorCollisionFill, 0.0f, true);
         DEBUG_DRAW_WIRE_CYLINDER(center, transform.Orientation * Quaternion::Euler(90, 0, 0), radius, height, colorCollision, 0.0f, true);

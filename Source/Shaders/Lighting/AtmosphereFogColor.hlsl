@@ -50,7 +50,10 @@ float3 ApplyAtmosphereFogColor(TextureCube atmosphereSky, inout ExponentialHeigh
         float3 cameraFromCenter = fog.RadialCameraPosition.xyz;
         float3 up = dot(cameraFromCenter, cameraFromCenter) > 0.0001f ? normalize(cameraFromCenter) : float3(0, 1, 0);
         float3 atmosphereDirection = cameraToPosition - 2.0f * min(dot(cameraToPosition, up), 0.0f) * up;
-        float3 skyDirection = GetAtmosphereFogDirection(atmosphereDirection, fog.RadialCameraPosition, fog.RadialParameters.x);
+        float4 captureCamera = fog.RadialCameraPosition;
+        if (fog.RadialParameters.w > 0.0f)
+            captureCamera.w = 0.0f;
+        float3 skyDirection = GetAtmosphereFogDirection(atmosphereDirection, captureCamera, fog.RadialParameters.x);
         atmosphereColor = SampleAtmosphereFogColor(atmosphereSky, skyDirection, fog.RadialCameraPosition);
         fog.FogInscatteringColor = lerp(fog.FogInscatteringColor, atmosphereColor, influence);
     }

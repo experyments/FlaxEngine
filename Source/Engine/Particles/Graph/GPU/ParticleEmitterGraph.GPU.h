@@ -5,7 +5,7 @@
 /// <summary>
 /// Current GPU particles emitter shader version.
 /// </summary>
-#define PARTICLE_GPU_GRAPH_VERSION 13
+#define PARTICLE_GPU_GRAPH_VERSION 15
 
 #if COMPILE_WITH_PARTICLE_GPU_GRAPH
 
@@ -120,6 +120,7 @@ private:
     void ProcessModule(Node* node);
 
     void ProcessGroupParameters(Box* box, Node* node, Value& value);
+    void ProcessGroupMath(Box* box, Node* node, Value& value);
     void ProcessGroupTextures(Box* box, Node* node, Value& value);
     void ProcessGroupTools(Box* box, Node* node, Value& value);
     void ProcessGroupParticles(Box* box, Node* node, Value& value);

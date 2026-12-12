@@ -45,6 +45,7 @@ GPU_CB_STRUCT(ShaderExponentialHeightFogData {
 
     Float4 RadialCameraPosition;
     Float4 RadialParameters;
+    Float4 RadialOptions;
     });
 
 /// <summary>

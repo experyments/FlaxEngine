@@ -170,6 +170,7 @@ private:
     Array<ParameterOverride> _parametersOverrides; // Cached parameter modifications to be applied to the parameters
     bool _isPlaying = false;
     bool _isStopped = false;
+    bool _useLargeWorldSimulation = true;
 #if USE_EDITOR
     Array<AssetReference<ParticleEmitter>> _cachedEmitters;
 #endif
@@ -199,6 +200,26 @@ public:
     bool CanSpawn = true;
 
 public:
+    /// <summary>
+    /// Enables origin-relative simulation by default for CPU and GPU world-space emitters; local emitters are unchanged.
+    /// Graph feature checks warn instead of rejecting an emitter, but arbitrary nodes and custom attributes may interpret positions
+    /// in the relative frame rather than absolute world space. The warning identifies only the first unverified graph construct.
+    /// Malformed graphs, missing Float3 Position attributes, and incompatible GPU shaders can still prevent simulation.
+    /// CPU position defaults and Effect Position plus or minus frame-independent offsets are converted; GPU position defaults
+    /// and other position expressions may produce different results. Normalizing Effect Position, optionally negated, uses its
+    /// absolute world direction with current GPU shaders. GPU depth collision uses the previous view and its depth buffer; CPU
+    /// depth collision remains unsupported. If a CPU rebase would lose precision,
+    /// spawning is suspended while existing particles continue updating. Changing this setting resets the simulation.
+    /// Particle materials should use the Particle Position node rather than reading the raw Position attribute. GPU rebases
+    /// translate live particles during simulation, with normal float rounding and no per-particle error check. After a large
+    /// teleport, spawning is suspended if the live GPU buffer would require a shift larger than 32768 units on any axis in one
+    /// update. A reset may be needed because its conservative particle count can remain nonzero after particles die. Very
+    /// long-lived particles far from their shared origin may lose precision. GPU custom bounds must cover all live particles.
+    /// </summary>
+    API_PROPERTY(Attributes="EditorDisplay(\"Particle Effect\"), DefaultValue(true), EditorOrder(5)")
+    bool GetUseLargeWorldSimulation() const { return _useLargeWorldSimulation; }
+    API_PROPERTY() void SetUseLargeWorldSimulation(bool value);
+
     /// <summary>
     /// The particles simulation update mode. Defines how to update particles emitter.
     /// </summary>

@@ -6,6 +6,7 @@
 #include "Engine/Core/Math/Color.h"
 #include "Engine/Content/Content.h"
 #include "Engine/Graphics/GPUContext.h"
+#include "Engine/Graphics/GPUDevice.h"
 #include "Engine/Renderer/RenderList.h"
 #include "Engine/Serialization/Serialization.h"
 #include "Engine/Graphics/RenderView.h"
@@ -14,6 +15,9 @@
 #include "Engine/Graphics/RenderBuffers.h"
 #include "Engine/Graphics/Shaders/GPUConstantBuffer.h"
 #include "Engine/Renderer/GBufferPass.h"
+#include "Engine/Renderer/Lighting/PlanetCloudShadowMap.h"
+#include "Engine/Renderer/Lighting/FogShaderData.h"
+#include "Engine/Engine/Engine.h"
 #include "Engine/Level/Scene/SceneRendering.h"
 
 ExponentialHeightFog::ExponentialHeightFog(const SpawnParams& params)
@@ -182,6 +186,7 @@ void ExponentialHeightFog::GetExponentialHeightFogData(const RenderView& view, S
     result.VolumetricFogMaxDistance = VolumetricFogDistance;
     result.RadialCameraPosition = Float4::Zero;
     result.RadialParameters = Float4::Zero;
+    result.RadialOptions = Float4::Zero;
 }
 
 RadialExponentialHeightFog::RadialExponentialHeightFog(const SpawnParams& params)
@@ -195,6 +200,8 @@ void RadialExponentialHeightFog::Serialize(SerializeStream& stream, const void* 
     SERIALIZE_GET_OTHER_OBJ(RadialExponentialHeightFog);
     SERIALIZE(Radius);
     SERIALIZE(AtmosphereColorInfluence);
+    SERIALIZE(AtmosphereColorFromSurface);
+    SERIALIZE(IntegrationSteps);
 }
 
 void RadialExponentialHeightFog::Deserialize(DeserializeStream& stream, ISerializeModifier* modifier)
@@ -202,6 +209,8 @@ void RadialExponentialHeightFog::Deserialize(DeserializeStream& stream, ISeriali
     ExponentialHeightFog::Deserialize(stream, modifier);
     DESERIALIZE(Radius);
     DESERIALIZE(AtmosphereColorInfluence);
+    DESERIALIZE(AtmosphereColorFromSurface);
+    DESERIALIZE(IntegrationSteps);
 }
 
 void RadialExponentialHeightFog::GetVolumetricFogOptions(const RenderView& view, VolumetricFogOptions& result) const
@@ -210,7 +219,7 @@ void RadialExponentialHeightFog::GetVolumetricFogOptions(const RenderView& view,
     const Vector3 cameraFromCenter = view.Origin + Vector3(view.Position) - GetPosition();
     const float radius = Math::Max(Radius, 1.0f);
     result.RadialCameraPosition = Float4((Float3)cameraFromCenter, (float)(cameraFromCenter.Length() - radius));
-    result.RadialParameters = Float4(radius, 1.0f, 0.0f, 0.0f);
+    result.RadialParameters = Float4(radius, 1.0f, 0.0f, AtmosphereColorFromSurface ? 1.0f : 0.0f);
 }
 
 void RadialExponentialHeightFog::GetExponentialHeightFogData(const RenderView& view, ShaderExponentialHeightFogData& result) const
@@ -219,15 +228,9 @@ void RadialExponentialHeightFog::GetExponentialHeightFogData(const RenderView& v
     const Vector3 cameraFromCenter = view.Origin + Vector3(view.Position) - GetPosition();
     const float radius = Math::Max(Radius, 1.0f);
     result.RadialCameraPosition = Float4((Float3)cameraFromCenter, (float)(cameraFromCenter.Length() - radius));
-    result.RadialParameters = Float4(radius, 1.0f, Math::Saturate(AtmosphereColorInfluence), 0.0f);
+    result.RadialParameters = Float4(radius, 1.0f, Math::Saturate(AtmosphereColorInfluence), AtmosphereColorFromSurface ? 1.0f : 0.0f);
+    result.RadialOptions = Float4((float)Math::Clamp(IntegrationSteps, 4, 64), 0.0f, 0.0f, 0.0f);
 }
-
-GPU_CB_STRUCT(Data{
-    ShaderGBufferData GBuffer;
-    ShaderExponentialHeightFogData ExponentialHeightFog;
-    ShaderVolumetricFogData VolumetricFog;
-    Float4 TemporalAAJitter;
-    });
 
 void ExponentialHeightFog::DrawFog(GPUContext* context, RenderContext& renderContext, GPUTextureView* output)
 {
@@ -235,33 +238,53 @@ void ExponentialHeightFog::DrawFog(GPUContext* context, RenderContext& renderCon
     auto volumetricFogTexture = renderContext.List->Fog.VolumetricFogTexture;
     bool useVolumetricFog = volumetricFogTexture != nullptr;
 
-    // Reuse the atmosphere-only capture shared with planetary clouds. Capture can change
-    // the viewport and GPU bindings, so do it before setting up the fog pass.
+    // Capture can change the viewport and GPU bindings, so do it before setting up the fog pass.
     GPUTextureView* atmosphereSky = nullptr;
     const auto& fogData = renderContext.List->Fog.ExponentialHeightFogData;
-    if (fogData.RadialParameters.Y > 0.0f && fogData.RadialParameters.Z > 0.0f &&
-        dynamic_cast<PlanetSkyAtmosphere*>(renderContext.List->Sky))
+    const auto sky = dynamic_cast<PlanetSkyAtmosphere*>(renderContext.List->Sky);
+    if (fogData.RadialParameters.Y > 0.0f && fogData.RadialParameters.Z > 0.0f && sky)
     {
-        atmosphereSky = GBufferPass::Instance()->RenderSkybox(renderContext, context, true);
+        Vector3 capturePosition;
+        const Vector3 cameraFromCenter = renderContext.View.Origin + Vector3(renderContext.View.Position) - sky->GetPosition();
+        const bool captureAtSurface = fogData.RadialParameters.W > 0.0f && cameraFromCenter.LengthSquared() > 0.000001;
+        if (captureAtSurface)
+            capturePosition = sky->GetPosition() + Vector3::Normalize(cameraFromCenter) * (Math::Max(sky->PlanetRadius, 1.0f) * 1.000001f);
+        atmosphereSky = GBufferPass::Instance()->RenderSkybox(renderContext, context, true, captureAtSurface ? &capturePosition : nullptr);
         context->SetViewportAndScissors(renderContext.Task ? renderContext.Task->GetViewport() : renderContext.Buffers->GetViewport());
     }
     renderContext.List->Fog.AtmosphereSky = atmosphereSky;
 
     // Setup shader inputs
-    Data data;
+    FogShaderData data;
     GBufferPass::SetInputs(renderContext.View, data.GBuffer);
     data.ExponentialHeightFog = renderContext.List->Fog.ExponentialHeightFogData;
     if (!atmosphereSky)
         data.ExponentialHeightFog.RadialParameters.Z = 0.0f;
     data.VolumetricFog = renderContext.List->Fog.VolumetricFogData;
     data.TemporalAAJitter = renderContext.View.TemporalAAJitter;
+    data.CloudCompositeFog = Float4::Zero;
+    data.CloudFogDebug = Float4::Zero;
     auto cb = _shader->GPU->GetCB(0);
-    ASSERT_LOW_LAYER(cb->GetSize() == sizeof(Data));
+    ASSERT_LOW_LAYER(cb->GetSize() == sizeof(FogShaderData));
     context->UpdateCB(cb, &data);
     context->BindCB(0, cb);
     context->BindSR(0, renderContext.Buffers->DepthBuffer);
     context->BindSR(1, volumetricFogTexture);
     context->BindSR(2, atmosphereSky);
+
+    const auto cloudShadow = renderContext.Buffers->FindCustomBuffer<PlanetCloudShadowMap>(TEXT("PlanetClouds.ShadowMap"), false);
+    if (GPUDevice::Instance->GetFeatureLevel() >= FeatureLevel::SM5)
+    {
+        PlanetCloudShadowMapData shadowData = {};
+        const bool useCloudShadow = data.ExponentialHeightFog.RadialParameters.Y > 0.0f && DirectionalInscatteringLight &&
+            cloudShadow && cloudShadow->Texture && cloudShadow->LastFrameUsed == Engine::FrameCount && cloudShadow->SunId == DirectionalInscatteringLight->GetID();
+        if (useCloudShadow)
+            shadowData = cloudShadow->Data;
+        auto shadowCB = _shader->GPU->GetCB(3);
+        context->UpdateCB(shadowCB, &shadowData);
+        context->BindCB(3, shadowCB);
+        context->BindSR(9, useCloudShadow ? cloudShadow->Texture : nullptr);
+    }
 
     // TODO: instead of rendering fullscreen triangle, draw quad transformed at the fog start distance (also it could use early depth discard)
     // TODO: or use DepthBounds to limit the fog rendering to the distance range

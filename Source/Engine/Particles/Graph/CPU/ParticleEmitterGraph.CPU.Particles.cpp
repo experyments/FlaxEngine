@@ -10,6 +10,15 @@
 #define ACCESS_PARTICLE_ATTRIBUTE(index) (context.Data->Buffer->GetParticleCPU(context.ParticleIndex) + context.Data->Buffer->Layout->Attributes[context.AttributesRemappingTable[node->Attributes[index]]].Offset)
 #define GET_PARTICLE_ATTRIBUTE(index, type) *(type*)ACCESS_PARTICLE_ATTRIBUTE(index)
 
+namespace
+{
+    // In this frame, world-position graph values are offsets; directions remain world-oriented.
+    bool HasRelativeWorldOrigin(const ParticleEmitterGraphCPUContext& context)
+    {
+        return context.Emitter->SimulationSpace == ParticlesSimulationSpace::World && context.Data->SimulationOrigin.IsInitialized();
+    }
+}
+
 void ParticleEmitterGraphCPUExecutor::ProcessGroupParameters(Box* box, Node* node, Value& value)
 {
     auto& context = *Context.Get();
@@ -171,7 +180,17 @@ void ParticleEmitterGraphCPUExecutor::ProcessGroupTools(Box* box, Node* node, Va
     {
         GET_VIEW();
         const Matrix viewProjection = context.ViewTask ? context.ViewTask->View.PrevViewProjection : Matrix::Identity;
-        const Float3 position = (Float3)TryGetValue(node->GetBox(0), Value::Zero);
+        Float3 position = (Float3)TryGetValue(node->GetBox(0), Value::Zero);
+        if (context.ViewTask && HasRelativeWorldOrigin(context))
+        {
+            // PrevViewProjection expects positions relative to PrevOrigin, not the current view origin.
+            if (!context.Data->SimulationOrigin.TryGetViewPosition(position, Double3(context.ViewTask->View.PrevOrigin), position))
+            {
+                OnError(node, box, TEXT("Cannot project particle position outside the view-relative float range."));
+                value = Value::Zero;
+                break;
+            }
+        }
         Float4 projPos;
         Float3::Transform(position, viewProjection, projPos);
         projPos /= projPos.W;
@@ -324,7 +343,21 @@ void ParticleEmitterGraphCPUExecutor::ProcessGroupParticles(Box* box, Node* node
     // Effect Position
     case 200:
     {
-        value = context.Effect->GetPosition();
+        if (HasRelativeWorldOrigin(context))
+        {
+            Float3 position;
+            if (!context.Data->SimulationOrigin.TryGetRelativePosition(Double3(context.Effect->GetPosition()), position))
+            {
+                OnError(nodeBase, box, TEXT("Effect position is outside the particle simulation frame's float range."));
+                value = Value::Zero;
+                break;
+            }
+            value = position;
+        }
+        else
+        {
+            value = context.Effect->GetPosition();
+        }
         break;
     }
     // Effect Rotation
@@ -348,7 +381,22 @@ void ParticleEmitterGraphCPUExecutor::ProcessGroupParticles(Box* box, Node* node
     // View Position
     case 204:
     {
-        value = context.ViewTask ? context.ViewTask->View.Position : Float3::Zero;
+        if (context.ViewTask && HasRelativeWorldOrigin(context))
+        {
+            const auto& view = context.ViewTask->View;
+            Float3 position;
+            if (!context.Data->SimulationOrigin.TryGetRelativePosition(Double3(view.Origin), view.Position, position))
+            {
+                OnError(nodeBase, box, TEXT("View position is outside the particle simulation frame's float range."));
+                value = Value::Zero;
+                break;
+            }
+            value = position;
+        }
+        else
+        {
+            value = context.ViewTask ? context.ViewTask->View.Position : Float3::Zero;
+        }
         break;
     }
     // View Direction

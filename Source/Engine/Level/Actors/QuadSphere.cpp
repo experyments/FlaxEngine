@@ -303,6 +303,8 @@ namespace
         float NoiseHeight = 0.0f;
         float NoiseHeightOffset = 0.0f;
         float NoiseFrequency = 0.0f;
+        float TerrainSmoothingStrength = 0.0f;
+        int32 TerrainSmoothingRadius = 0;
         float UvRebaseRepeat = 0.0f;
         int32 Resolution = 0;
         int32 ChunksPerPatch = 0;
@@ -865,6 +867,7 @@ namespace
             if (!std::isfinite(planet.SkirtDepth) || !std::isfinite(planet.UvRebaseRepeat) || planet.UvRebaseRepeat < 0.0f ||
                 (!planet.SimpleSphere && (!std::isfinite(planet.NoiseHeight) || !std::isfinite(planet.NoiseHeightOffset) ||
                     !std::isfinite(planet.NoiseFrequency) || !std::isfinite(planet.BiomeBlendWidth) ||
+                    !std::isfinite(planet.TerrainSmoothingStrength) ||
                     !std::isfinite(planet.BeachWidth) || planet.BeachWidth < 0.0 || planet.BeachWidth > MAX_float / 4.0 ||
                     !std::isfinite(planet.BeachSmoothing) || (planet.BeachWidth > 0.0 &&
                     (!std::isfinite(planet.WaterHeight) || planet.WaterHeight <= 0.0 || planet.WaterHeight > MAX_float / 4.0)))))
@@ -890,6 +893,17 @@ namespace
             snapshot.NoiseHeight = snapshot.SimpleSphere ? 0.0f : planet.NoiseHeight;
             snapshot.NoiseHeightOffset = snapshot.SimpleSphere ? 0.0f : planet.NoiseHeightOffset;
             snapshot.NoiseFrequency = snapshot.SimpleSphere ? 0.0f : Math::Max(0.0f, planet.NoiseFrequency);
+            snapshot.TerrainSmoothingStrength = snapshot.SimpleSphere ? 0.0f : Math::Clamp(planet.TerrainSmoothingStrength, 0.0f, 1.0f);
+            if (snapshot.TerrainSmoothingStrength > 0.0f)
+            {
+                if (planet.TerrainSmoothingKernel != QuadSphereTerrainSmoothingKernel::ThreeByThree &&
+                    planet.TerrainSmoothingKernel != QuadSphereTerrainSmoothingKernel::FiveByFive)
+                {
+                    LOG(Error, "Quad sphere terrain smoothing kernel is invalid.");
+                    return false;
+                }
+                snapshot.TerrainSmoothingRadius = planet.TerrainSmoothingKernel == QuadSphereTerrainSmoothingKernel::FiveByFive ? 2 : 1;
+            }
             snapshot.NoiseOctaves = snapshot.SimpleSphere ? 0 : Math::Clamp(planet.NoiseOctaves, 0, 12);
             snapshot.NoiseSeed = planet.NoiseSeed;
             snapshot.UvRebaseRepeat = planet.UvRebaseRepeat;
@@ -1982,7 +1996,7 @@ namespace
         }
 
         static bool TrySamplePatchSurface(const QuadSphereSurfacePatch& patch, int32 resolution, double u, double v,
-                                          const Double3& direction, Double3& surface)
+                                          const Double3& direction, Double3& surface, Double3* surfaceNormal = nullptr)
         {
             if (resolution < 2 || patch.Vertices.Count() < (resolution + 1) * (resolution + 1))
                 return false;
@@ -2005,6 +2019,8 @@ namespace
             if (!std::isfinite(distance) || distance <= 0.0)
                 return false;
             surface = direction * distance;
+            if (surfaceNormal)
+                *surfaceNormal = Double3::Normalize(denominator < 0.0 ? -planeNormal : planeNormal);
             return !surface.IsNanOrInfinity();
         }
 
@@ -2038,6 +2054,59 @@ namespace
             for (const auto& brush : settings.Brushes)
                 hasPaint |= brush.PaintVertexColors;
 
+            const int32 radius = settings.TerrainSmoothingRadius;
+            const int32 filteredSize = n + 3;
+            Array<double> filteredHeights;
+            Array<double> displacedHeights;
+            if (radius > 0)
+            {
+                const int32 rawSize = filteredSize + radius * 2;
+                Array<double> rawHeights;
+                rawHeights.Resize(rawSize * rawSize);
+                filteredHeights.Resize(filteredSize * filteredSize);
+                displacedHeights.Resize(filteredSize * filteredSize);
+                const double gridSize = (double)divisions * n;
+                const double gridStartX = (double)key.X * n;
+                const double gridStartY = (double)key.Y * n;
+                for (int32 y = 0; y < rawSize; y++)
+                {
+                    if (cancelled.load())
+                        return false;
+                    for (int32 x = 0; x < rawSize; x++)
+                    {
+                        const double u = -1.0 + 2.0 * (gridStartX + x - radius - 1) / gridSize;
+                        const double v = -1.0 + 2.0 * (gridStartY + y - radius - 1) / gridSize;
+                        rawHeights[y * rawSize + x] = TerrainElevation(Direction(key.Face, u, v), settings);
+                    }
+                }
+
+                const int32 weights3[3] = { 1, 2, 1 };
+                const int32 weights5[5] = { 1, 4, 6, 4, 1 };
+                const int32* weights = radius == 1 ? weights3 : weights5;
+                const double divisor = radius == 1 ? 16.0 : 256.0;
+                for (int32 y = 0; y < filteredSize; y++)
+                {
+                    if (cancelled.load())
+                        return false;
+                    for (int32 x = 0; x < filteredSize; x++)
+                    {
+                        double sum = 0.0;
+                        for (int32 dy = -radius; dy <= radius; dy++)
+                            for (int32 dx = -radius; dx <= radius; dx++)
+                                sum += rawHeights[(y + radius + dy) * rawSize + x + radius + dx] * weights[dy + radius] * weights[dx + radius];
+                        const double raw = rawHeights[(y + radius) * rawSize + x + radius];
+                        const double gx = gridStartX + x - 1, gy = gridStartY + y - 1;
+                        const double faceDistance = Math::Min(Math::Min(gx, gridSize - gx), Math::Min(gy, gridSize - gy));
+                        const double strength = settings.TerrainSmoothingStrength * Math::Clamp(faceDistance / radius, 0.0, 1.0);
+                        const double height = raw + (sum / divisor - raw) * strength;
+                        const Double3 direction = Direction(key.Face, -1.0 + 2.0 * gx / gridSize, -1.0 + 2.0 * gy / gridSize);
+                        const int32 index = y * filteredSize + x;
+                        filteredHeights[index] = height;
+                        displacedHeights[index] = BrushElevation(direction, FlattenBeach(height, BeachWeight(height, settings), settings), settings);
+                    }
+                }
+            }
+
             for (int32 y = 0; y <= n; y++)
             {
                 if (cancelled.load())
@@ -2047,9 +2116,37 @@ namespace
                     const double u = -1.0 + 2.0 * ((double)key.X * n + x) / ((double)divisions * n);
                     const double v = -1.0 + 2.0 * ((double)key.Y * n + y) / ((double)divisions * n);
                     const Double3 direction = Direction(key.Face, u, v);
-                    const Double3 normal = SurfaceNormal(direction, settings);
+                    Double3 normal;
                     QuadSphereBiomeWeights baseBiome;
-                    double height = TerrainElevation(direction, settings, &baseBiome);
+                    double height;
+                    if (radius > 0)
+                    {
+                        const int32 index = (y + 1) * filteredSize + x + 1;
+                        height = filteredHeights[index];
+                        baseBiome = BiomeWeights(direction, settings);
+                        if ((key.X == 0 && x == 0) || (key.Y == 0 && y == 0) ||
+                            (key.X == divisions - 1 && x == n) || (key.Y == divisions - 1 && y == n))
+                        {
+                            normal = SurfaceNormal(direction, settings);
+                        }
+                        else
+                        {
+                            const double delta = 2.0 / ((double)divisions * n);
+                            const Double3 left = Direction(key.Face, u - delta, v) * Math::Max(0.01, settings.Radius + displacedHeights[index - 1]);
+                            const Double3 right = Direction(key.Face, u + delta, v) * Math::Max(0.01, settings.Radius + displacedHeights[index + 1]);
+                            const Double3 down = Direction(key.Face, u, v - delta) * Math::Max(0.01, settings.Radius + displacedHeights[index - filteredSize]);
+                            const Double3 up = Direction(key.Face, u, v + delta) * Math::Max(0.01, settings.Radius + displacedHeights[index + filteredSize]);
+                            normal = Double3::Cross(right - left, up - down);
+                            if (Double3::Dot(normal, direction) < 0.0)
+                                normal = -normal;
+                            normal = normal.LengthSquared() > 0.000001 ? Double3::Normalize(normal) : direction;
+                        }
+                    }
+                    else
+                    {
+                        normal = SurfaceNormal(direction, settings);
+                        height = TerrainElevation(direction, settings, &baseBiome);
+                    }
                     const double beach = BeachWeight(height, settings);
                     const double biomeBeach = BeachBiomeWeight(height, beach, settings);
                     height = FlattenBeach(height, beach, settings);
@@ -2061,7 +2158,7 @@ namespace
                         color = BrushVertexColor(paintPosition, settings);
                     }
                     geometry.PaintHeights.Add(height);
-                    height = BrushElevation(direction, height, settings);
+                    height = radius > 0 ? displacedHeights[(y + 1) * filteredSize + x + 1] : BrushElevation(direction, height, settings);
                     geometry.Vertices.Add(Float3(direction * Math::Max(0.01, settings.Radius + height) - geometry.Origin));
                     geometry.Normals.Add(Float3(normal));
                     geometry.Tangents.Add(Float3(SurfaceTangent(direction, normal, uAxis)));
@@ -2339,6 +2436,24 @@ namespace
 }
 
 #if FLAX_TESTS
+FLAXENGINE_API bool QuadSphereTestBuildPatch(const QuadSphereActor& planet, int32 face, int32 x, int32 y,
+                                             Array<Double3>& vertices, Array<Float3>& normals)
+{
+    QuadSphereTerrainSnapshot settings;
+    Array<Guid> spawnedPrefabRoots;
+    if (!QuadSphereTerrainGeometry::CreateSnapshot(planet, false, spawnedPrefabRoots, settings))
+        return false;
+    std::atomic<bool> cancelled{false};
+    QuadSpherePatchGeometry geometry;
+    if (!QuadSphereTerrainGeometry::BuildPatch({ face, 0, x, y }, settings, cancelled, geometry))
+        return false;
+    vertices.Clear();
+    for (const auto& vertex : geometry.Vertices)
+        vertices.Add(geometry.Origin + Double3(vertex));
+    normals = MoveTemp(geometry.Normals);
+    return true;
+}
+
 FLAXENGINE_API void QuadSphereTestMaterialWeights(double height, double beachWidth, float smoothing, const byte* layers,
                                                   const bool* continuing, byte* material, double* placement, double& flattened)
 {
@@ -2777,7 +2892,7 @@ class QuadSphereRuntime
     }
 
     static bool TrySampleFoliageSurface(const QuadSphereTerrainSnapshot& terrain, const QuadSphereFoliageSurface& patches,
-                                        int32 face, double u, double v, const Double3& direction, Double3& surface)
+                                        int32 face, double u, double v, const Double3& direction, Double3& surface, Double3* normal)
     {
         if (face < 0 || face >= 6 || !std::isfinite(u) || !std::isfinite(v) ||
             u < -1.0 || u > 1.0 || v < -1.0 || v > 1.0 || direction.IsNanOrInfinity())
@@ -2792,7 +2907,7 @@ class QuadSphereRuntime
             const auto* patch = patches.Patches.TryGet(QuadSpherePatchKey{ face, level, x, y });
             if (patch)
                 return *patch && QuadSphereTerrainGeometry::TrySamplePatchSurface(**patch, terrain.Resolution,
-                    patchX - x, patchY - y, direction, surface);
+                    patchX - x, patchY - y, direction, surface, normal);
         }
         return false;
     }
@@ -2846,8 +2961,9 @@ class QuadSphereRuntime
         if (removal >= 1.0 || (removal > 0.0 && QuadSphereTerrainGeometry::PlacementRandom(seed, cell, entry, attempt, 7) < removal))
             return false;
 
-        Double3 surface;
-        if (!TrySampleFoliageSurface(terrain, patches, face, u, v, direction, surface))
+        Double3 surface, surfaceNormal;
+        if (!TrySampleFoliageSurface(terrain, patches, face, u, v, direction, surface,
+                                    terrain.TerrainSmoothingRadius > 0 ? &surfaceNormal : nullptr))
         {
             surfaceError = true;
             return false;
@@ -2890,7 +3006,7 @@ class QuadSphereRuntime
         if (biomeWeight <= 0.0 || random >= baseProbability * biomeWeight)
             return false;
 
-        const Double3 normal = QuadSphereTerrainGeometry::SurfaceNormal(direction, terrain);
+        const Double3 normal = terrain.TerrainSmoothingRadius > 0 ? surfaceNormal : QuadSphereTerrainGeometry::SurfaceNormal(direction, terrain);
         const double slope = terrain.SimpleSphere ? 0.0 : std::acos(Math::Clamp(Double3::Dot(normal, direction), -1.0, 1.0)) * (180.0 / pi);
         if (!std::isfinite(slope) || slope < config.MinSlope || slope > config.MaxSlope)
             return false;
@@ -4325,8 +4441,9 @@ class QuadSphereRuntime
         const double u = -1.0 + 2.0 * (key.X + 0.5) / divisions;
         const double v = -1.0 + 2.0 * (key.Y + 0.5) / divisions;
         const Vector3 center(QuadSphereTerrainGeometry::Direction(key.Face, u, v) * snapshot.Radius);
+        const double normalHalo = snapshot.TerrainSmoothingRadius > 0 ? 2.0 / ((double)divisions * snapshot.Resolution) : 0.0;
         const double localRadius = snapshot.BaseElevationBound + 0.01 +
-            (snapshot.Radius + snapshot.BaseElevationBound + 0.01) * (std::sqrt(2.0) / divisions + 0.00021);
+            (snapshot.Radius + snapshot.BaseElevationBound + 0.01) * (std::sqrt(2.0) / divisions + 0.00021 + normalHalo);
         for (const auto& influence : influences)
         {
             const auto& brush = *influence.Brush;

@@ -777,7 +777,7 @@ void RenderList::AddDrawCall(const RenderContextBatch& renderContextBatch, DrawP
         {
             DrawCallsLists[(int32)DrawCallsListType::Distortion].Indices.Add(index);
         }
-        if ((drawModes & DrawPass::MotionVectors) != DrawPass::None && 
+        if ((drawModes & DrawPass::MotionVectors) != DrawPass::None &&
             (staticFlags & StaticFlags::Transform) == StaticFlags::None &&
             RenderTools::ComputeBoundsScreenRadiusSquared(bounds.Center, (float)bounds.Radius, mainRenderContext.View) > Math::Square(Graphics::MotionVectors::MinObjectScreenSize))
         {

@@ -51,6 +51,16 @@ void BloomSettings::BlendWith(BloomSettings& other, float weight)
     BLEND_FLOAT(Clamp);
     BLEND_FLOAT(BaseMix);
     BLEND_FLOAT(HighMix);
+    BLEND_ENUM(Mode);
+    BLEND_FLOAT(AnamorphicStretch);
+    BLEND_FLOAT(SunstarIntensity);
+    BLEND_FLOAT(SunstarAngle);
+    BLEND_ENUM(Resolution);
+    BLEND_FLOAT(AnamorphicSpokeIntensity);
+    BLEND_ENUM(SunstarSpokes);
+    BLEND_FLOAT(SunstarLength);
+    BLEND_FLOAT(StreakMipMix);
+    BLEND_FLOAT(StreakChromaticAberration);
 }
 
 void ToneMappingSettings::BlendWith(ToneMappingSettings& other, float weight)

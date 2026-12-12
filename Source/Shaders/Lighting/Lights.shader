@@ -7,6 +7,7 @@
 #include "./Flax/Lighting/LightingCommon.hlsl"
 #include "./Flax/Lighting/IESProfile.hlsl"
 #include "./Flax/Lighting/Lighting.hlsl"
+#include "./Flax/Lighting/PlanetCloudShadowMap.hlsl"
 #include "./Flax/Math/Noise.hlsl"
 #include "./Flax/GBuffer.hlsl"
 
@@ -19,6 +20,7 @@ META_CB_END
 // Per frame data
 META_CB_BEGIN(1, PerFrame)
 GBufferData GBuffer;
+PlanetCloudShadowMapData CloudShadow;
 META_CB_END
 
 DECLARE_GBUFFERDATA_ACCESS(GBuffer)
@@ -27,6 +29,9 @@ DECLARE_GBUFFERDATA_ACCESS(GBuffer)
 Texture2D Shadow : register(t5);
 Texture2D IESTexture : register(t6);
 TextureCube CubeImage : register(t7);
+#if CAN_USE_COMPUTE_SHADER
+Texture2D PlanetCloudShadowTexture : register(t8);
+#endif
 
 // Vertex Shader for models rendering
 META_VS(true, FEATURE_LEVEL_ES2)
@@ -68,6 +73,9 @@ void PS_Directional(Quad_VS2PS input, out float4 output : SV_Target0)
 
 	// Calculate lighting
 	output = GetLighting(gBufferData.ViewPos, Light, gBuffer, shadowMask, false, false);
+#if CAN_USE_COMPUTE_SHADER
+	output.rgb *= SamplePlanetCloudShadow(PlanetCloudShadowTexture, CloudShadow, gBuffer.WorldPos - gBufferData.ViewPos);
+#endif
 }
 
 // Pixel shader for point/spot light rendering

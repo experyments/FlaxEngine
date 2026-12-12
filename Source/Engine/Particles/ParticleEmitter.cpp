@@ -4,6 +4,7 @@
 #include "ParticleSystem.h"
 #include "ParticleEffect.h"
 #include "Particles.h"
+#include "Engine/Particles/Graph/GPU/ParticleEmitterGraph.GPU.h"
 #include "Engine/Content/Deprecated.h"
 #include "Engine/Content/Factories/BinaryAssetFactory.h"
 #include "Engine/Content/Upgraders/ShaderAssetUpgrader.h"
@@ -20,7 +21,6 @@
 #if USE_EDITOR
 #include "ParticleEmitterFunction.h"
 #include "Engine/ShadersCompilation/Config.h"
-#include "Engine/Particles/Graph/GPU/ParticleEmitterGraph.GPU.h"
 #if BUILD_DEBUG
 #include "Engine/Engine/Globals.h"
 #include "Engine/Scripting/BinaryModule.h"
@@ -216,7 +216,6 @@ Asset::LoadResult ParticleEmitter::load()
             LOG(Error, "Cannot generate particle emitter GPU shader source code for \'{0}\'. Please see log for more information.", ToString());
             return LoadResult::Failed;
         }
-
         // Update asset dependencies
         ClearDependencies();
         for (auto& asset : generator.Assets)
@@ -314,7 +313,7 @@ Asset::LoadResult ParticleEmitter::load()
         MemoryReadStream materialParamsStream(materialParamsData, materialParamsDataSize);
 
         // Setup GPU execution pipeline
-        if (GPU.Init(this, shaderCacheStream, &materialParamsStream, _shaderHeader.ParticleEmitter.CustomDataSize))
+        if (GPU.Init(this, shaderCacheStream, &materialParamsStream, _shaderHeader.ParticleEmitter.CustomDataSize, _shaderHeader.ParticleEmitter.GraphVersion))
         {
             LOG(Error, "Cannot init \'{0}\' GPU execution runtime.", ToString());
             return LoadResult::Failed;

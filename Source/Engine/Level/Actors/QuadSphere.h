@@ -55,6 +55,13 @@ API_ENUM() enum class QuadSphereBrushShape
     Square,
 };
 
+/// <summary>Weighted neighborhood used for quad-sphere terrain grid smoothing.</summary>
+API_ENUM() enum class QuadSphereTerrainSmoothingKernel
+{
+    ThreeByThree,
+    FiveByFive,
+};
+
 /// <summary>Noise used for biome-specific terrain displacement.</summary>
 API_ENUM() enum class QuadSphereTerrainNoiseType
 {
@@ -408,6 +415,10 @@ public:
     API_FIELD(Attributes="EditorOrder(420), EditorDisplay(\"Terrain Shape\")") int32 NoiseOctaves = 4;
     /// <summary>Seed used to generate terrain noise.</summary>
     API_FIELD(Attributes="EditorOrder(430), EditorDisplay(\"Terrain Shape\")") int32 NoiseSeed = 12345;
+    /// <summary>Blend procedural heights toward neighboring grid samples. Zero disables smoothing. Smoothing varies with terrain LOD and fades at cube-face edges; prefab placement still uses the unsmoothed procedural surface. Rebuild after changing.</summary>
+    API_FIELD(Attributes="EditorOrder(440), EditorDisplay(\"Terrain Shape\"), Limit(0, 1, 0.01f)") float TerrainSmoothingStrength = 0.0f;
+    /// <summary>Weighted 3x3 or 5x5 height-grid smoothing kernel. Applies before beach shaping and terrain brushes. Rebuild after changing.</summary>
+    API_FIELD(Attributes="EditorOrder(450), EditorDisplay(\"Terrain Shape\")") QuadSphereTerrainSmoothingKernel TerrainSmoothingKernel = QuadSphereTerrainSmoothingKernel::ThreeByThree;
     /// <summary>Number of material layers including beach as layer 0 (minimum 2). UV1-UV4 XY store layer weights 0-7 in pairs; UV0 remains the texture coordinate channel. Weights sum to one; beach is stored explicitly. Rebuild and update the material after changing.</summary>
     API_FIELD(Attributes="EditorOrder(500), EditorDisplay(\"Biomes\"), Limit(2, 8)") int32 BiomeLayerCount = 4;
     /// <summary>Width of the transition between competing biome layers.</summary>

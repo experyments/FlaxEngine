@@ -18,6 +18,329 @@ namespace
     {
         return data->Get(a) < data->Get(b);
     }
+
+    enum class OriginGraphStage { Spawn, Init, Update, Render };
+
+    bool IsSupportedOriginModule(OriginGraphStage stage, uint16 id, bool gpu)
+    {
+        switch (stage)
+        {
+        case OriginGraphStage::Spawn:
+            return id >= 100 && id <= 103;
+        case OriginGraphStage::Init:
+            return id == 201 || (id >= 202 && id <= 211) || id == 213 || id == 214 || (id >= 250 && id <= 263);
+        case OriginGraphStage::Update:
+            return (id >= 300 && id <= 301) || (id >= 303 && id <= 310) ||
+                (id >= 330 && id <= 333) || (gpu && id == 334) || (id >= 350 && id <= 363);
+        case OriginGraphStage::Render:
+            return id >= 400 && id <= 405;
+        }
+        return false;
+    }
+
+    uint32 GetOriginPositionInputs(OriginGraphStage stage, uint16 id)
+    {
+        if (stage == OriginGraphStage::Init)
+        {
+            if (id == 209)
+                return (1u << 0) | (1u << 1);
+            if ((id >= 202 && id <= 211) || id == 214 || id == 250)
+                return 1u << 0;
+        }
+        if (stage == OriginGraphStage::Update)
+        {
+            if ((id >= 305 && id <= 307) || id == 350)
+                return 1u << 0;
+            if (id >= 330 && id <= 333)
+                return 1u << 5;
+        }
+        return 0;
+    }
+
+    bool IsOriginInvariantLeaf(const ParticleEmitterGraphCPUNode& node)
+    {
+        switch (node.GroupID)
+        {
+        case 2:
+            return (node.TypeID >= 1 && node.TypeID <= 12) || (node.TypeID >= 15 && node.TypeID <= 18);
+        case 6:
+            return node.TypeID == 1 || node.TypeID == 2;
+        case 7:
+            return node.TypeID == 8;
+        case 14:
+            return (node.TypeID >= 102 && node.TypeID <= 112) || (node.TypeID >= 201 && node.TypeID <= 203) ||
+                (node.TypeID >= 205 && node.TypeID <= 211) || node.TypeID == 301 || node.TypeID == 302;
+        default:
+            return false;
+        }
+    }
+
+    enum class OriginValueKind { Unsupported, Invariant, Position };
+
+    OriginValueKind ClassifyOriginValue(const GraphBox* output, int32& budget, bool& malformed, bool allowParticleData, bool supportsWorldDirection)
+    {
+        if (!output || !output->Parent)
+        {
+            malformed = true;
+            return OriginValueKind::Unsupported;
+        }
+        if (--budget < 0)
+            return OriginValueKind::Unsupported;
+
+        const auto node = output->GetParent<ParticleEmitterGraphCPUNode>();
+        bool negated;
+        if (supportsWorldDirection && TryGetNormalizedEffectPosition<ParticleEmitterGraphCPUNode>(output, negated))
+            return OriginValueKind::Invariant;
+        if (!allowParticleData && node->GroupID == 14 && ((node->TypeID >= 102 && node->TypeID <= 112) || node->TypeID == 302))
+            return OriginValueKind::Unsupported;
+        if (node->Type == GRAPH_NODE_MAKE_TYPE(14, 200))
+            return output->ID == 0 ? OriginValueKind::Position : OriginValueKind::Unsupported;
+        if (IsOriginInvariantLeaf(*node))
+            return OriginValueKind::Invariant;
+        if (node->Type == GRAPH_NODE_MAKE_TYPE(7, 10) && output->ID == 1)
+        {
+            if (node->Values.IsEmpty())
+            {
+                malformed = true;
+                return OriginValueKind::Unsupported;
+            }
+            const int32 count = (int32)node->Values[0];
+            if (count < 0 || count > (node->Values.Count() - 1) / 2)
+            {
+                malformed = true;
+                return OriginValueKind::Unsupported;
+            }
+            const auto time = node->TryGetBox(0);
+            if (!time)
+            {
+                malformed = true;
+                return OriginValueKind::Unsupported;
+            }
+            if (!time->HasConnection())
+                return OriginValueKind::Invariant;
+            if (time->Connections.Count() != 1 || !time->Connections[0] || !time->Connections[0]->Parent)
+            {
+                malformed = true;
+                return OriginValueKind::Unsupported;
+            }
+            return ClassifyOriginValue(time->Connections[0], budget, malformed, allowParticleData, supportsWorldDirection) == OriginValueKind::Invariant
+                ? OriginValueKind::Invariant : OriginValueKind::Unsupported;
+        }
+        if (node->GroupID == 14 && node->TypeID >= 213 && node->TypeID <= 216 && output->ID == 0)
+        {
+            if (node->Values.Count() < 2)
+            {
+                malformed = true;
+                return OriginValueKind::Unsupported;
+            }
+            for (int32 id = 1; id <= 2; id++)
+            {
+                const auto input = node->TryGetBox(id);
+                if (!input)
+                    continue;
+                if (input->Parent != node || (input->HasConnection() &&
+                    (input->Connections.Count() != 1 || !input->Connections[0] || !input->Connections[0]->Parent)))
+                {
+                    malformed = true;
+                    return OriginValueKind::Unsupported;
+                }
+                if (input->HasConnection() && ClassifyOriginValue(input->Connections[0], budget, malformed, allowParticleData, supportsWorldDirection) != OriginValueKind::Invariant)
+                    return OriginValueKind::Unsupported;
+            }
+            return OriginValueKind::Invariant;
+        }
+        if (node->GroupID != 3 || (node->TypeID != 1 && node->TypeID != 2 && node->TypeID != 3 && node->TypeID != 5) || output->ID != 2)
+            return OriginValueKind::Unsupported;
+
+        const auto a = node->TryGetBox(0);
+        const auto b = node->TryGetBox(1);
+        if (!a || !b || a->Parent != node || b->Parent != node || node->Values.Count() < 2)
+        {
+            malformed = true;
+            return OriginValueKind::Unsupported;
+        }
+        OriginValueKind inputs[2] = { OriginValueKind::Invariant, OriginValueKind::Invariant };
+        const GraphBox* boxes[2] = { a, b };
+        for (int32 i = 0; i < 2; i++)
+        {
+            const auto box = boxes[i];
+            if (!box->HasConnection())
+                continue;
+            if (box->Connections.Count() != 1 || !box->Connections[0] || !box->Connections[0]->Parent)
+            {
+                malformed = true;
+                return OriginValueKind::Unsupported;
+            }
+            inputs[i] = ClassifyOriginValue(box->Connections[0], budget, malformed, allowParticleData, supportsWorldDirection);
+            if (inputs[i] == OriginValueKind::Unsupported)
+                return OriginValueKind::Unsupported;
+        }
+        if (inputs[0] == OriginValueKind::Invariant && inputs[1] == OriginValueKind::Invariant)
+            return OriginValueKind::Invariant;
+        // The CPU math executor casts the right operand to the left operand's type.
+        if ((node->TypeID == 1 || node->TypeID == 2) && inputs[0] == OriginValueKind::Position && inputs[1] == OriginValueKind::Invariant)
+            return OriginValueKind::Position;
+        return OriginValueKind::Unsupported;
+    }
+
+    ParticleOriginGraphValidation CheckOriginModules(OriginGraphStage stage, Span<ParticleEmitterGraphCPUNode*> modules,
+                                                     bool& hasPositionInitializer, bool requireConnectedPositions, bool supportsWorldDirection)
+    {
+        ParticleOriginGraphValidation result;
+        if (modules.Length() < 0 || (modules.Length() != 0 && !modules.Get()))
+        {
+            result.Issue = ParticleOriginGraphIssue::MalformedGraph;
+            return result;
+        }
+        for (int32 i = 0; i < modules.Length(); i++)
+        {
+            const auto node = modules[i];
+            if (!node)
+            {
+                result.Issue = ParticleOriginGraphIssue::MalformedGraph;
+                return result;
+            }
+            result.NodeId = node->ID;
+            result.BoxId = -1;
+            if (node->GroupID != 15 || !IsSupportedOriginModule(stage, node->TypeID, requireConnectedPositions))
+            {
+                result.Issue = ParticleOriginGraphIssue::UnsupportedModule;
+                return result;
+            }
+            if (stage == OriginGraphStage::Render && node->TypeID == 402)
+            {
+                if (node->Values.Count() <= 2)
+                {
+                    result.Issue = ParticleOriginGraphIssue::MalformedGraph;
+                    return result;
+                }
+                const auto sortMode = (ParticleSortMode)node->Values[2].AsInt;
+                if (sortMode != ParticleSortMode::None && sortMode != ParticleSortMode::ViewDepth && sortMode != ParticleSortMode::ViewDistance)
+                {
+                    result.Issue = ParticleOriginGraphIssue::UnsupportedModule;
+                    return result;
+                }
+            }
+            const uint32 positionInputs = GetOriginPositionInputs(stage, node->TypeID);
+            if (stage == OriginGraphStage::Init && positionInputs != 0)
+                hasPositionInitializer = true;
+            for (int32 id = 0; id < 32; id++)
+            {
+                if ((positionInputs & (1u << id)) != 0 && !node->TryGetBox(id))
+                {
+                    result.Issue = ParticleOriginGraphIssue::MissingPositionInput;
+                    result.BoxId = id;
+                    return result;
+                }
+                if (requireConnectedPositions && (positionInputs & (1u << id)) != 0 && !node->TryGetBox(id)->HasConnection())
+                {
+                    result.Issue = ParticleOriginGraphIssue::UnsupportedPositionDefault;
+                    result.BoxId = id;
+                    return result;
+                }
+            }
+            for (int32 boxIndex = 0; boxIndex < node->Boxes.Count(); boxIndex++)
+            {
+                const auto& box = node->Boxes[boxIndex];
+                if (box.Parent != node || !box.HasConnection())
+                    continue;
+                result.BoxId = box.ID;
+                if (box.Connections.Count() != 1 || !box.Connections[0] || !box.Connections[0]->Parent)
+                {
+                    result.Issue = ParticleOriginGraphIssue::MalformedGraph;
+                    return result;
+                }
+                int32 budget = PARTICLE_EMITTER_MAX_CALL_STACK;
+                bool malformed = false;
+                const auto valueKind = ClassifyOriginValue(box.Connections[0], budget, malformed, stage != OriginGraphStage::Spawn, supportsWorldDirection);
+                if (malformed)
+                {
+                    result.Issue = ParticleOriginGraphIssue::MalformedGraph;
+                    return result;
+                }
+                if (box.ID < 32 && (positionInputs & (1u << box.ID)) != 0)
+                {
+                    if (valueKind != OriginValueKind::Position)
+                    {
+                        result.Issue = ParticleOriginGraphIssue::UnsupportedPositionInput;
+                        return result;
+                    }
+                }
+                else if (valueKind != OriginValueKind::Invariant)
+                {
+                    result.Issue = ParticleOriginGraphIssue::UnsupportedValueInput;
+                    return result;
+                }
+            }
+        }
+        return ParticleOriginGraphValidation();
+    }
+}
+
+ParticleOriginGraphValidation ValidateParticleOriginGraphCPU(ParticlesSimulationSpace space, Span<ParticleEmitterGraphCPUNode*> spawn,
+                                                               Span<ParticleEmitterGraphCPUNode*> init, Span<ParticleEmitterGraphCPUNode*> update,
+                                                               Span<ParticleEmitterGraphCPUNode*> render, bool requireConnectedPositions, bool supportsWorldDirection)
+{
+    ParticleOriginGraphValidation result;
+    if (space != ParticlesSimulationSpace::World)
+    {
+        result.Issue = ParticleOriginGraphIssue::NotWorldSpace;
+        return result;
+    }
+    bool hasPositionInitializer = false;
+    result = CheckOriginModules(OriginGraphStage::Spawn, spawn, hasPositionInitializer, requireConnectedPositions, supportsWorldDirection);
+    if (result.Issue != ParticleOriginGraphIssue::None)
+        return result;
+    result = CheckOriginModules(OriginGraphStage::Init, init, hasPositionInitializer, requireConnectedPositions, supportsWorldDirection);
+    if (result.Issue != ParticleOriginGraphIssue::None)
+        return result;
+    result = CheckOriginModules(OriginGraphStage::Update, update, hasPositionInitializer, requireConnectedPositions, supportsWorldDirection);
+    if (result.Issue != ParticleOriginGraphIssue::None)
+        return result;
+    result = CheckOriginModules(OriginGraphStage::Render, render, hasPositionInitializer, requireConnectedPositions, supportsWorldDirection);
+    if (result.Issue != ParticleOriginGraphIssue::None)
+        return result;
+    if (!hasPositionInitializer)
+        result.Issue = ParticleOriginGraphIssue::MissingPositionInitializer;
+    return result;
+}
+
+ParticleOriginGraphValidation ParticleEmitterGraphCPU::ValidateOriginRelativeCPU() const
+{
+    return ValidateParticleOriginGraphCPU(SimulationSpace,
+        Span<ParticleEmitterGraphCPUNode*>(SpawnModules.Get(), SpawnModules.Count()),
+        Span<ParticleEmitterGraphCPUNode*>(InitModules.Get(), InitModules.Count()),
+        Span<ParticleEmitterGraphCPUNode*>(UpdateModules.Get(), UpdateModules.Count()),
+        Span<ParticleEmitterGraphCPUNode*>(RenderModules.Get(), RenderModules.Count()));
+}
+
+ParticleOriginGraphValidation ParticleEmitterGraphCPU::ValidateOriginRelativeGPU(bool supportsWorldDirection) const
+{
+    return ValidateParticleOriginGraphCPU(SimulationSpace,
+        Span<ParticleEmitterGraphCPUNode*>(SpawnModules.Get(), SpawnModules.Count()),
+        Span<ParticleEmitterGraphCPUNode*>(InitModules.Get(), InitModules.Count()),
+        Span<ParticleEmitterGraphCPUNode*>(UpdateModules.Get(), UpdateModules.Count()),
+        Span<ParticleEmitterGraphCPUNode*>(RenderModules.Get(), RenderModules.Count()), true, supportsWorldDirection);
+}
+
+void ParticleEmitterGraphCPUExecutor::ProcessGroupMath(Box* box, Node* node, Value& value)
+{
+    const auto& context = *Context.Get();
+    bool negated;
+    if (context.Emitter->SimulationSpace == ParticlesSimulationSpace::World && context.Data->SimulationOrigin.IsInitialized() &&
+        TryGetNormalizedEffectPosition<Node>(box, negated))
+    {
+        Float3 direction;
+        if (!ParticleSimulationOrigin::TryGetWorldDirection(Double3(context.Effect->GetPosition()), true, direction))
+        {
+            OnError(node, box, TEXT("Cannot compute a world direction from a non-finite effect position."));
+            value = Value::Zero;
+            return;
+        }
+        value = negated ? -direction : direction;
+        return;
+    }
+    VisjectExecutor::ProcessGroupMath(box, node, value);
 }
 
 void ParticleEmitterGraphCPU::CreateDefault()
@@ -115,6 +438,7 @@ void ParticleEmitterGraphCPU::InitializeNode(Node* node)
 ParticleEmitterGraphCPUExecutor::ParticleEmitterGraphCPUExecutor(ParticleEmitterGraphCPU& graph)
     : _graph(graph)
 {
+    _perGroupProcessCall[3] = (ProcessBoxHandler)&ParticleEmitterGraphCPUExecutor::ProcessGroupMath;
     _perGroupProcessCall[5] = (ProcessBoxHandler)&ParticleEmitterGraphCPUExecutor::ProcessGroupTextures;
     _perGroupProcessCall[6] = (ProcessBoxHandler)&ParticleEmitterGraphCPUExecutor::ProcessGroupParameters;
     _perGroupProcessCall[7] = (ProcessBoxHandler)&ParticleEmitterGraphCPUExecutor::ProcessGroupTools;
@@ -219,7 +543,8 @@ bool ParticleEmitterGraphCPUExecutor::ComputeBounds(ParticleEmitter* emitter, Pa
             if (isnan(sphere.Radius) || isinf(sphere.Radius) || sphere.Center.IsNanOrInfinity())
             {
                 // Handle issues with data
-                sphere.Center = _graph.SimulationSpace == ParticlesSimulationSpace::Local ? Vector3::Zero : effect->GetPosition();
+                sphere.Center = _graph.SimulationSpace == ParticlesSimulationSpace::Local || data.SimulationOrigin.IsInitialized()
+                    ? Vector3::Zero : effect->GetPosition();
                 sphere.Radius = 1000000000.0f;
             }
 #endif
@@ -352,6 +677,11 @@ bool ParticleEmitterGraphCPUExecutor::ComputeBounds(ParticleEmitter* emitter, Pa
         }
 
         // Convert sphere into bounding box
+        if (emitter->SimulationSpace == ParticlesSimulationSpace::World && data.SimulationOrigin.IsInitialized())
+        {
+            sphere.Center += Vector3(data.SimulationOrigin.GetOrigin());
+            CHECK_RETURN(!sphere.Center.IsNanOrInfinity(), false);
+        }
         BoundingBox::FromSphere(sphere, result);
         return true;
     }
@@ -364,7 +694,14 @@ bool ParticleEmitterGraphCPUExecutor::ComputeBounds(ParticleEmitter* emitter, Pa
     {
         Matrix world;
         effect->GetLocalToWorldMatrix(world);
+        if (data.SimulationOrigin.IsInitialized())
+            world.SetTranslation(Float3::Zero);
         BoundingBox::Transform(emitter->CustomBounds, world, result);
+        if (data.SimulationOrigin.IsInitialized())
+        {
+            result.Minimum += effect->GetPosition();
+            result.Maximum += effect->GetPosition();
+        }
     }
     return true;
 }
@@ -434,6 +771,8 @@ void ParticleEmitterGraphCPUExecutor::DrawDebug(ParticleEmitter* emitter, Partic
     // Prepare graph data
     Init(emitter, effect, data);
     Transform transform = emitter->SimulationSpace == ParticlesSimulationSpace::Local ? effect->GetTransform() : Transform::Identity;
+    if (emitter->SimulationSpace == ParticlesSimulationSpace::World && data.SimulationOrigin.IsInitialized())
+        transform = Transform(Vector3(data.SimulationOrigin.GetOrigin()));
 
     // Draw modules
     for (auto module : emitter->Graph.SpawnModules)

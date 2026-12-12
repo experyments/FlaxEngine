@@ -46,8 +46,18 @@ float BloomThresholdKnee;
 
 float BloomBaseMix;               
 float BloomHighMix;               
-float BloomMipCount;              
+float BloomMipCount;
 float BloomLayer;               
+
+uint BloomMode;
+float BloomAnamorphicStretch;
+float BloomSunstarIntensity;
+float BloomSunstarAngle;
+
+uint BloomSunstarSpokes;
+float BloomSunstarLength;
+float BloomStreakMipMix;
+float BloomStreakChromaticAberration;
 
 float3 VignetteColor;
 float VignetteShapeFactor;
@@ -82,7 +92,7 @@ float LensDirtIntensity;
 float4 ScreenFadeColor;
 
 float3 QuantizationError;
-float Dummy2;
+float BloomAnamorphicSpokeIntensity;
 
 float4x4 LensFlareStarMat;
 
@@ -294,7 +304,7 @@ float4 PS_BloomBrightPass(Quad_VS2PS input) : SV_Target
     {
         float angle = i * (PI / 2.0);
         float2 offset = float2(cos(angle), sin(angle)) * texelSize;
-        float3 sampleColor = Input0.Sample(SamplerLinearClamp, input.TexCoord).rgb;
+        float3 sampleColor = Input0.Sample(SamplerLinearClamp, input.TexCoord + offset).rgb;
 
         // Apply Karis average
         float sampleLuma = max(dot(sampleColor, float3(0.2126, 0.7152, 0.0722)), 0.0001);
@@ -410,62 +420,83 @@ float4 PS_BloomDownsample(Quad_VS2PS input) : SV_Target
     return float4(color / totalWeight, 1.0);
 }
 
+float3 SampleBloomDirection(float2 uv, float2 offset)
+{
+    float3 color = Input0.SampleLevel(SamplerLinearClamp, uv - offset, 0).rgb;
+    BRANCH
+    if (BloomStreakChromaticAberration > 0.0)
+    {
+        float2 separation = offset * (0.25 * BloomStreakChromaticAberration);
+        color.r = Input0.SampleLevel(SamplerLinearClamp, uv - offset - separation, 0).r;
+        color.b = Input0.SampleLevel(SamplerLinearClamp, uv - offset + separation, 0).b;
+    }
+    return color;
+}
+
 META_PS(true, FEATURE_LEVEL_ES2)
 float4 PS_BloomDualFilterUpsample(Quad_VS2PS input) : SV_Target
 {
-    float anisotropy = 1.0; 
     uint width, height;
     Input0.GetDimensions(width, height);
     float2 texelSize = 1.0 / float2(width, height);
-
-    // Maintain fixed scale through mip chain
-    float baseOffset = 1.0;
-    float offsetScale =  (1.0)  * baseOffset;
-    float3 color = 0;
-    float totalWeight = 0;
-
-    // Center
-    float4 center = Input0.Sample(SamplerLinearClamp, input.TexCoord);
-    float centerWeight = 4.0;
-    color += center.rgb * centerWeight;
-    totalWeight += centerWeight;
-
-    // Cross - fixed distance samples
+    float3 color = Input0.Sample(SamplerLinearClamp, input.TexCoord).rgb * 4.0;
     float2 crossOffsets[4] = {
-        float2(offsetScale * anisotropy, 0),  
-        float2(-offsetScale * anisotropy, 0), 
-        float2(0, offsetScale),
-        float2(0, -offsetScale)
+        float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1)
     };
-
     UNROLL
     for (int i = 0; i < 4; i++)
-    {
-        float4 sampleColor = Input0.Sample(SamplerLinearClamp, input.TexCoord + crossOffsets[i] * texelSize);
-        float weight = 2.0;
-        color += sampleColor.rgb * weight;
-        totalWeight += weight;
-    }
+        color += Input0.Sample(SamplerLinearClamp, input.TexCoord + crossOffsets[i] * texelSize).rgb * 2.0;
 
-    // Corners - fixed distance samples
-    float2 cornerOffsets[4] =
-    {
-        float2(offsetScale * anisotropy, offsetScale), 
-        float2(-offsetScale * anisotropy, offsetScale), 
-        float2(offsetScale * anisotropy, -offsetScale), 
-        float2(-offsetScale * anisotropy, -offsetScale) 
+    float2 cornerOffsets[4] = {
+        float2(1, 1), float2(-1, 1), float2(1, -1), float2(-1, -1)
     };
-
     UNROLL
     for (int j = 0; j < 4; j++)
-    {
-        float4 sampleColor = Input0.Sample(SamplerLinearClamp, input.TexCoord + cornerOffsets[j] * texelSize);
-        float weight = 1.0;
-        color += sampleColor.rgb * weight;
-        totalWeight += weight;
-    }
+        color += Input0.Sample(SamplerLinearClamp, input.TexCoord + cornerOffsets[j] * texelSize).rgb;
+    color /= 16.0;
 
-    color /= totalWeight;
+    BRANCH
+    if (BloomMode == 1 || (BloomMode == 2 && BloomSunstarIntensity > 0.0))
+    {
+        bool anamorphic = BloomMode == 1;
+        float rayLength = clamp(anamorphic ? BloomAnamorphicStretch : BloomSunstarLength, 1.0, 8.0);
+        float spokeIntensity = saturate(BloomAnamorphicSpokeIntensity);
+        uint rayCount = anamorphic ? (spokeIntensity > 0.0 ? 6u : 2u) : clamp(BloomSunstarSpokes, 4u, 6u);
+        float3 streak = Input0.SampleLevel(SamplerLinearClamp, input.TexCoord, 0).rgb;
+        float streakWeight = 1.0;
+        UNROLL
+        for (uint ray = 0; ray < 6; ray++)
+        {
+            BRANCH
+            if (ray < rayCount)
+            {
+                float angle;
+                float rayWeight = 1.0;
+                if (anamorphic)
+                {
+                    angle = ray < 2 ? ray * PI : ((ray - 2) / 2) * PI + ((ray & 1) != 0 ? -0.39269908 : 0.39269908);
+                    rayWeight = ray < 2 ? 1.0 : spokeIntensity;
+                }
+                else
+                {
+                    angle = BloomSunstarAngle * (PI / 180.0) + (2.0 * PI * ray) / rayCount;
+                }
+                float2 direction = float2(cos(angle), sin(angle)) * texelSize;
+                UNROLL
+                for (int tap = 1; tap <= 6; tap++)
+                {
+                    float fade = 1.0 - tap / 7.0;
+                    float weight = fade * fade * rayWeight;
+                    float2 offset = direction * (rayLength * tap / 6.0);
+                    streak += SampleBloomDirection(input.TexCoord, offset) * weight;
+                    streakWeight += weight;
+                }
+            }
+        }
+        float strength = anamorphic ? 1.0 : saturate(BloomSunstarIntensity);
+        strength *= 1.0 - 0.5 * saturate(BloomStreakMipMix);
+        color = lerp(color, streak / streakWeight, strength);
+    }
 
     uint width1, height1;
     Input1.GetDimensions(width1, height1);

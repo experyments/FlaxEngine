@@ -32,11 +32,16 @@ GPU_CB_STRUCT(GPUParticlesData {
     Quaternion EffectRotation;
     Float3 EffectScale;
     uint32 ParticleCounterOffset;
-    Float3 Dummy0;
+    Float3 OriginRebaseOffset;
     uint32 SpawnCount;
     });
 
-bool GPUParticles::Init(ParticleEmitter* owner, MemoryReadStream& shaderCacheStream, ReadStream* materialParamsStream, int32 customDataSize)
+GPU_CB_STRUCT(GPUParticlesWorldDirectionData {
+    Float3 EffectWorldDirection;
+    uint32 OriginRelative;
+    });
+
+bool GPUParticles::Init(ParticleEmitter* owner, MemoryReadStream& shaderCacheStream, ReadStream* materialParamsStream, int32 customDataSize, int32 graphVersion)
 {
     ASSERT(!_shader);
 
@@ -68,9 +73,12 @@ bool GPUParticles::Init(ParticleEmitter* owner, MemoryReadStream& shaderCacheStr
         return true;
     }
     const int32 cbSize = cb0->GetSize();
-    if (cbSize < sizeof(GPUParticlesData))
+    SupportsOriginRebase = graphVersion >= 14;
+    SupportsOriginWorldDirection = graphVersion >= 15;
+    _constantDataSize = sizeof(GPUParticlesData) + (SupportsOriginWorldDirection ? sizeof(GPUParticlesWorldDirectionData) : 0);
+    if (cbSize < _constantDataSize)
     {
-        LOG(Warning, "Invalid size GPU particles constant buffer. required {0} bytes but got {1}", sizeof(GPUParticlesData), cbSize);
+        LOG(Warning, "Invalid size GPU particles constant buffer. required {0} bytes but got {1}", _constantDataSize, cbSize);
         return true;
     }
     _cbData.Resize(cbSize);
@@ -101,6 +109,9 @@ void GPUParticles::Dispose()
     _mainCS = nullptr;
     SAFE_DELETE_GPU_RESOURCE(_shader);
     _cbData.Resize(0);
+    _constantDataSize = 0;
+    SupportsOriginRebase = false;
+    SupportsOriginWorldDirection = false;
     _params.Dispose();
 }
 
@@ -166,7 +177,9 @@ void GPUParticles::PreSim(GPUContext* context, ParticleEmitter* emitter, Particl
     context->UpdateBuffer(data.Buffer->GPU.BufferSecondary, &counterDefaultValue, sizeof(counterDefaultValue), counterOffset);
 }
 
-void GPUParticles::Sim(GPUContext* context, ParticleEmitter* emitter, ParticleEffect* effect, int32 emitterIndex, ParticleEmitterInstance& data)
+void GPUParticles::Sim(GPUContext* context, ParticleEmitter* emitter, ParticleEffect* effect, int32 emitterIndex, ParticleEmitterInstance& data,
+                       const Float3* relativeEffectPosition, const Float3& originRebaseOffset, const Float3* originToPreviousView,
+                       const Float3& effectWorldDirection)
 {
     PROFILE_CPU_ASSET(emitter);
     const bool hasCB = _cbData.HasItems();
@@ -177,7 +190,7 @@ void GPUParticles::Sim(GPUContext* context, ParticleEmitter* emitter, ParticleEf
     // Setup parameters
     MaterialParameter::BindMeta bindMeta;
     bindMeta.Context = context;
-    bindMeta.Constants = hasCB ? ToSpan(_cbData).Slice(sizeof(GPUParticlesData)) : Span<byte>(nullptr, 0);
+    bindMeta.Constants = hasCB ? ToSpan(_cbData).Slice(_constantDataSize) : Span<byte>(nullptr, 0);
     bindMeta.Input = nullptr;
     if (viewTask)
     {
@@ -204,6 +217,12 @@ void GPUParticles::Sim(GPUContext* context, ParticleEmitter* emitter, ParticleEf
     if (hasCB)
     {
         auto cbData = (GPUParticlesData*)_cbData.Get();
+        if (SupportsOriginWorldDirection)
+        {
+            auto directionData = (GPUParticlesWorldDirectionData*)(_cbData.Get() + sizeof(GPUParticlesData));
+            directionData->EffectWorldDirection = effectWorldDirection;
+            directionData->OriginRelative = relativeEffectPosition ? 1u : 0u;
+        }
         if (viewTask)
         {
             auto& view = viewTask->View;
@@ -240,8 +259,19 @@ void GPUParticles::Sim(GPUContext* context, ParticleEmitter* emitter, ParticleEf
         cbData->Time = data.Time;
         if (emitter->SimulationSpace == ParticlesSimulationSpace::World)
         {
-            Matrix::Transpose(Matrix::Identity, cbData->WorldMatrix);
-            Matrix::Transpose(Matrix::Identity, cbData->InvWorldMatrix);
+            if (originToPreviousView)
+            {
+                Matrix worldMatrix;
+                Matrix::Translation(*originToPreviousView, worldMatrix);
+                Matrix::Transpose(worldMatrix, cbData->WorldMatrix);
+                worldMatrix.Invert();
+                Matrix::Transpose(worldMatrix, cbData->InvWorldMatrix);
+            }
+            else
+            {
+                Matrix::Transpose(Matrix::Identity, cbData->WorldMatrix);
+                Matrix::Transpose(Matrix::Identity, cbData->InvWorldMatrix);
+            }
         }
         else
         {
@@ -262,11 +292,12 @@ void GPUParticles::Sim(GPUContext* context, ParticleEmitter* emitter, ParticleEf
             Matrix::Transpose(worldMatrix, cbData->InvWorldMatrix);
         }
         cbData->Time = data.Time;
-        cbData->EffectPosition = effect->GetPosition();
+        cbData->EffectPosition = relativeEffectPosition ? *relativeEffectPosition : Float3(effect->GetPosition());
         cbData->DeltaTime = data.GPU.DeltaTime;
         cbData->EffectRotation = effect->GetOrientation();
         cbData->EffectScale = effect->GetScale();
         cbData->ParticleCounterOffset = counterOffset;
+        cbData->OriginRebaseOffset = originRebaseOffset;
         cbData->SpawnCount = data.GPU.SpawnCount;
 
         // Bind constant buffer

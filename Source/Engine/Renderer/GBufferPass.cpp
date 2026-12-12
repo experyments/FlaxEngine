@@ -316,6 +316,8 @@ class SkyboxCustomBuffer : public RenderBuffers::CustomBuffer
 public:
     uint64 LastCaptureFrame = 0;
     GPUTexture* Skybox = nullptr;
+    Vector3 CapturePosition = Vector3::Zero;
+    bool HasCapturePosition = false;
 
     ~SkyboxCustomBuffer()
     {
@@ -323,13 +325,14 @@ public:
     }
 };
 
-GPUTextureView* GBufferPass::RenderSkybox(RenderContext& renderContext, GPUContext* context, bool atmosphereOnly)
+GPUTextureView* GBufferPass::RenderSkybox(RenderContext& renderContext, GPUContext* context, bool atmosphereOnly, const Vector3* capturePosition)
 {
+    ASSERT(!capturePosition || atmosphereOnly);
     GPUTextureView* result = nullptr;
     if (renderContext.List->Sky && _skyModel && _skyModel->CanBeRendered() && EnumHasAnyFlags(renderContext.View.Flags, ViewFlags::Sky))
     {
         // Initialize skybox texture
-        auto& skyboxData = *renderContext.Buffers->GetCustomBuffer<SkyboxCustomBuffer>(atmosphereOnly ? TEXT("Skybox.AtmosphereOnly") : TEXT("Skybox"));
+        auto& skyboxData = *renderContext.Buffers->GetCustomBuffer<SkyboxCustomBuffer>(capturePosition ? TEXT("Skybox.AtmosphereOnly.Fog") : (atmosphereOnly ? TEXT("Skybox.AtmosphereOnly") : TEXT("Skybox")));
         skyboxData.LastFrameUsed = Engine::FrameCount;
         bool dirty = false;
         const int32 resolution = 16;
@@ -347,18 +350,35 @@ GPUTextureView* GBufferPass::RenderSkybox(RenderContext& renderContext, GPUConte
         const uint32 redrawFramesCount = renderContext.List->Sky->IsDynamicSky() ? 4 : 240;
         if (Engine::FrameCount - skyboxData.LastCaptureFrame >= redrawFramesCount)
             dirty = true;
+        if (capturePosition)
+        {
+            const auto planetSky = dynamic_cast<PlanetSkyAtmosphere*>(renderContext.List->Sky);
+            const Real tolerance = planetSky ? Math::Max(planetSky->PlanetRadius * 0.001f, 1.0f) : 1.0f;
+            if (!skyboxData.HasCapturePosition || (*capturePosition - skyboxData.CapturePosition).LengthSquared() > tolerance * tolerance)
+                dirty = true;
+        }
 
         if (dirty)
         {
             PROFILE_GPU_CPU("Skybox");
             skyboxData.LastCaptureFrame = Engine::FrameCount;
+            if (capturePosition)
+            {
+                skyboxData.CapturePosition = *capturePosition;
+                skyboxData.HasCapturePosition = true;
+            }
             context->ResetRenderTarget();
             const RenderView originalView = renderContext.View;
             if (atmosphereOnly)
                 renderContext.View.Flags &= ~ViewFlags::SpecularLight;
             renderContext.List->Sky->PrepareSky(context, renderContext);
             renderContext.View.Pass = DrawPass::GBuffer;
-            renderContext.View.SetUpCube(10.0f, 10000.0f, originalView.Position);
+            if (capturePosition)
+            {
+                renderContext.View.Origin = *capturePosition;
+                renderContext.View.WorldPosition = *capturePosition;
+            }
+            renderContext.View.SetUpCube(10.0f, 10000.0f, capturePosition ? Float3::Zero : originalView.Position);
             for (int32 faceIndex = 0; faceIndex < 6; faceIndex++)
             {
                 renderContext.View.SetFace(faceIndex);

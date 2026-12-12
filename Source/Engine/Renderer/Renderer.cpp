@@ -34,6 +34,7 @@
 #include "AntiAliasing/SMAA.h"
 #include "AntiAliasing/ContrastAdaptiveSharpeningPass.h"
 #include "Engine/Level/Actor.h"
+#include "Engine/Level/Actors/Sky.h"
 #include "Engine/Level/Level.h"
 #include "Engine/Level/Scene/SceneRendering.h"
 #include "Engine/Core/Config/GraphicsSettings.h"
@@ -698,6 +699,8 @@ void RenderInner(RenderContext& renderContext, RenderContextBatch& renderContext
 
     // Render lighting
     renderContextBatch.GetMainContext() = renderContext; // Sync render context in batch with the current value
+    if (auto clouds = dynamic_cast<PlanetVolumetricClouds*>(renderContext.List->PlanetClouds))
+        clouds->RenderCloudShadowMap(context, renderContext);
     ShadowsPass::Instance()->RenderShadowMaps(renderContextBatch);
     context->SetViewportAndScissors((float)tempDesc.Width, (float)tempDesc.Height);
     LightPass::Instance()->RenderLights(renderContextBatch, *lightBuffer);

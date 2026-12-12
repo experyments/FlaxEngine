@@ -5,6 +5,7 @@
 #if COMPILE_WITH_GPU_PARTICLES
 
 #include "Engine/Core/Collections/Array.h"
+#include "Engine/Core/Math/Vector3.h"
 #include "Engine/Graphics/Materials/MaterialParams.h"
 
 // Forward declarations
@@ -26,9 +27,13 @@ private:
     GPUShader* _shader = nullptr;
     GPUShaderProgramCS* _mainCS = nullptr;
     Array<byte> _cbData;
+    int32 _constantDataSize = 0;
     MaterialParams _params;
 
 public:
+    bool SupportsOriginRebase = false;
+    bool SupportsOriginWorldDirection = false;
+
     /// <summary>
     /// The custom data size (in bytes) required by the nodes to store the additional global state for the simulation in the particles buffer on a GPU.
     /// </summary>
@@ -50,8 +55,9 @@ public:
     /// <param name="shaderCacheStream">The stream with the compiled shader data.</param>
     /// <param name="materialParamsStream">The stream with the parameters data.</param>
     /// <param name="customDataSize">The custom data size (in bytes) required by the nodes to store the additional global state for the simulation in the particles buffer on a GPU.</param>
+    /// <param name="graphVersion">The generated shader graph version, used to select its constant-buffer layout.</param>
     /// <returns>True if failed, otherwise false.</returns>
-    bool Init(ParticleEmitter* owner, MemoryReadStream& shaderCacheStream, ReadStream* materialParamsStream, int32 customDataSize);
+    bool Init(ParticleEmitter* owner, MemoryReadStream& shaderCacheStream, ReadStream* materialParamsStream, int32 customDataSize, int32 graphVersion);
 
     /// <summary>
     /// Releases the resources.
@@ -81,7 +87,9 @@ public:
 
     bool CanSim(const ParticleEmitter* emitter, const ParticleEmitterInstance& data) const;
     void PreSim(GPUContext* context, ParticleEmitter* emitter, ParticleEffect* effect, int32 emitterIndex, ParticleEmitterInstance& data);
-    void Sim(GPUContext* context, ParticleEmitter* emitter, ParticleEffect* effect, int32 emitterIndex, ParticleEmitterInstance& data);
+    void Sim(GPUContext* context, ParticleEmitter* emitter, ParticleEffect* effect, int32 emitterIndex, ParticleEmitterInstance& data,
+             const Float3* relativeEffectPosition, const Float3& originRebaseOffset, const Float3* originToPreviousView,
+             const Float3& effectWorldDirection);
     void PostSim(GPUContext* context, ParticleEmitter* emitter, ParticleEffect* effect, int32 emitterIndex, ParticleEmitterInstance& data);
 };
 

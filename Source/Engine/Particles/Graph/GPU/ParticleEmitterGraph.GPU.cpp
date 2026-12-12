@@ -42,11 +42,25 @@ ParticleEmitterGPUGenerator::ParticleEmitterGPUGenerator()
 {
     // Register per group type processing events
     // Note: index must match group id
+    _perGroupProcessCall[3].Bind<ParticleEmitterGPUGenerator, &ParticleEmitterGPUGenerator::ProcessGroupMath>(this);
     _perGroupProcessCall[5].Bind<ParticleEmitterGPUGenerator, &ParticleEmitterGPUGenerator::ProcessGroupTextures>(this);
     _perGroupProcessCall[6].Bind<ParticleEmitterGPUGenerator, &ParticleEmitterGPUGenerator::ProcessGroupParameters>(this);
     _perGroupProcessCall[7].Bind<ParticleEmitterGPUGenerator, &ParticleEmitterGPUGenerator::ProcessGroupTools>(this);
     _perGroupProcessCall[14].Bind<ParticleEmitterGPUGenerator, &ParticleEmitterGPUGenerator::ProcessGroupParticles>(this);
     _perGroupProcessCall[16].Bind<ParticleEmitterGPUGenerator, &ParticleEmitterGPUGenerator::ProcessGroupFunction>(this);
+}
+
+void ParticleEmitterGPUGenerator::ProcessGroupMath(Box* box, Node* node, Value& value)
+{
+    bool negated;
+    if (TryGetNormalizedEffectPosition<Node>(box, negated))
+    {
+        value = writeLocal(VariantType::Float3, negated
+            ? TEXT("(OriginRelative != 0 ? -EffectWorldDirection : normalize(-EffectPosition))")
+            : TEXT("(OriginRelative != 0 ? EffectWorldDirection : normalize(EffectPosition))"), node);
+        return;
+    }
+    ShaderGenerator::ProcessGroupMath(box, node, value);
 }
 
 ParticleEmitterGPUGenerator::~ParticleEmitterGPUGenerator()
@@ -222,6 +236,7 @@ bool ParticleEmitterGPUGenerator::Generate(WriteStream& source, BytesContainer& 
     {
         _writer.Write(TEXT("#define PARTICLE_STRIDE {0}\n"), layout.Size);
         _writer.Write(TEXT("#define PARTICLE_CAPACITY {0}\n"), baseGraph->Capacity);
+        _writer.Write(TEXT("#define PARTICLE_POSITION_OFFSET {0}\n"), positionIdx != -1 ? layout.Attributes[positionIdx].Offset : -1);
         _writer.Write(TEXT("#define PARTICLE_THRESHOLD 1e-6f\n"));
 
         inputs[In_Defines] = _writer.ToString();

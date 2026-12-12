@@ -2,6 +2,7 @@
 
 #include "LightPass.h"
 #include "ShadowsPass.h"
+#include "PlanetCloudShadowMap.h"
 #include "Engine/Renderer/GBufferPass.h"
 #include "Engine/Renderer/RenderList.h"
 #include "Engine/Core/Collections/Sorting.h"
@@ -13,6 +14,7 @@
 #include "Engine/Graphics/RenderTargetPool.h"
 #include "Engine/Content/Assets/CubeTexture.h"
 #include "Engine/Content/Content.h"
+#include "Engine/Engine/Engine.h"
 
 GPU_CB_STRUCT(PerLight {
     ShaderLightData Light;
@@ -21,6 +23,7 @@ GPU_CB_STRUCT(PerLight {
 
 GPU_CB_STRUCT(PerFrame {
     ShaderGBufferData GBuffer;
+    PlanetCloudShadowMapData CloudShadow;
     });
 
 String LightPass::ToString() const
@@ -212,6 +215,8 @@ void LightPass::RenderLights(RenderContextBatch& renderContextBatch, GPUTextureV
 
     // Set per frame data
     GBufferPass::SetInputs(renderContext.View, perFrame.GBuffer);
+    Platform::MemoryClear(&perFrame.CloudShadow, sizeof(perFrame.CloudShadow));
+    const auto cloudShadow = renderContext.Buffers->FindCustomBuffer<PlanetCloudShadowMap>(TEXT("PlanetClouds.ShadowMap"), false);
     auto cb0 = _shader->GPU->GetCB(0);
     auto cb1 = _shader->GPU->GetCB(1);
     context->UpdateCB(cb1, &perFrame);
@@ -329,6 +334,7 @@ void LightPass::RenderLights(RenderContextBatch& renderContextBatch, GPUTextureV
 
     context->UnBindCB(0);
 
+    bool cloudShadowBound = false;
     // Render all directional lights
     for (int32 lightIndex = 0; lightIndex < mainCache->DirectionalLights.Count(); lightIndex++)
     {
@@ -348,6 +354,16 @@ void LightPass::RenderLights(RenderContextBatch& renderContextBatch, GPUTextureV
 
         // Pack light properties buffer
         light.SetShaderData(perLight.Light, light.HasShadow);
+        const bool useCloudShadow = cloudShadow && cloudShadow->Texture && cloudShadow->LastFrameUsed == Engine::FrameCount && cloudShadow->SunId == light.ID;
+        if (useCloudShadow)
+        {
+            perFrame.CloudShadow = cloudShadow->Data;
+            context->BindSR(8, cloudShadow->Texture);
+            cloudShadowBound = true;
+        }
+        else
+            perFrame.CloudShadow.SunAndExtent.W = 0.0f;
+        context->UpdateCB(cb1, &perFrame);
 
         // Calculate lighting
         if (_depthBounds)
@@ -360,6 +376,9 @@ void LightPass::RenderLights(RenderContextBatch& renderContextBatch, GPUTextureV
     }
 
     context->UnBindCB(0);
+
+    if (cloudShadowBound)
+        context->UnBindSR(8);
 
     // Render all sky lights
     for (int32 lightIndex = 0; lightIndex < mainCache->SkyLights.Count(); lightIndex++)

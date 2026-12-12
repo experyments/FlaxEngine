@@ -28,6 +28,16 @@ GPU_CB_STRUCT(Data{
     float BloomMipCount;
     float BloomLayer;
 
+    uint32 BloomMode;
+    float BloomAnamorphicStretch;
+    float BloomSunstarIntensity;
+    float BloomSunstarAngle;
+
+    uint32 BloomSunstarSpokes;
+    float BloomSunstarLength;
+    float BloomStreakMipMix;
+    float BloomStreakChromaticAberration;
+
     Float3 VignetteColor;
     float VignetteShapeFactor;
 
@@ -61,7 +71,7 @@ GPU_CB_STRUCT(Data{
     Color ScreenFadeColor;
 
     Float3 QuantizationError;
-    float Dummy2;
+    float BloomAnamorphicSpokeIntensity;
 
     Matrix LensFlareStarMat;
     });
@@ -271,8 +281,12 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
     int32 h2 = h1 >> 1;
     int32 h4 = h2 >> 1;
     int32 h8 = h4 >> 1;
-    int32 bloomMipCount = CalculateBloomMipCount(w1, h1);
-    useLensFlares &= bloomMipCount > 1;
+    const bool fullResolutionBloom = settings.Bloom.Resolution == ResolutionMode::Full;
+    const int32 bloomWidth = fullResolutionBloom ? w1 : w2;
+    const int32 bloomHeight = fullResolutionBloom ? h1 : h2;
+    const int32 bloomMipCount = Math::Max(2, CalculateBloomMipCount(w1, h1) + (fullResolutionBloom ? 1 : 0));
+    const int32 lensFlareMip = fullResolutionBloom ? 2 : 1;
+    useLensFlares &= bloomMipCount > lensFlareMip;
 
     // Ensure to have valid data and if at least one effect should be applied
     if (!(useBloom || useToneMapping || useCameraArtifacts || colorGradingLUT) || checkIfSkipPass() || w8 <= 1 || h8 <= 1)
@@ -323,11 +337,27 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
         data.BloomHighMix = settings.Bloom.HighMix;
         data.BloomMipCount = (float)bloomMipCount;
         data.BloomLayer = 0.0f;
+        data.BloomMode = static_cast<uint32>(settings.Bloom.Mode);
+        data.BloomAnamorphicStretch = settings.Bloom.AnamorphicStretch;
+        data.BloomSunstarIntensity = settings.Bloom.SunstarIntensity;
+        data.BloomSunstarAngle = settings.Bloom.SunstarAngle;
+        data.BloomAnamorphicSpokeIntensity = settings.Bloom.AnamorphicSpokeIntensity;
+        data.BloomSunstarSpokes = static_cast<uint32>(settings.Bloom.SunstarSpokes);
+        data.BloomSunstarLength = settings.Bloom.SunstarLength;
     }
     else
     {
         data.BloomIntensity = 0;
+        data.BloomMode = 0;
+        data.BloomAnamorphicStretch = 1.0f;
+        data.BloomSunstarIntensity = 0.0f;
+        data.BloomSunstarAngle = 0.0f;
+        data.BloomAnamorphicSpokeIntensity = 0.0f;
+        data.BloomSunstarSpokes = 4;
+        data.BloomSunstarLength = 1.0f;
     }
+    data.BloomStreakMipMix = useBloom ? Math::Saturate(settings.Bloom.StreakMipMix) : 0.0f;
+    data.BloomStreakChromaticAberration = useBloom ? Math::Saturate(settings.Bloom.StreakChromaticAberration) : 0.0f;
     if (useLensFlares)
     {
         data.LensFlareIntensity = settings.LensFlares.Intensity;
@@ -383,7 +413,7 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
     ////////////////////////////////////////////////////////////////////////////////////
     // Bloom
 
-    auto tempDesc = GPUTextureDescription::New2D(w2, h2, bloomMipCount, output->GetFormat(), GPUTextureFlags::ShaderResource | GPUTextureFlags::RenderTarget | GPUTextureFlags::PerMipViews);
+    auto tempDesc = GPUTextureDescription::New2D(bloomWidth, bloomHeight, bloomMipCount, input->Format(), GPUTextureFlags::ShaderResource | GPUTextureFlags::RenderTarget | GPUTextureFlags::PerMipViews);
     GPUTexture* bloomBuffer1 = nullptr, *bloomBuffer2 = nullptr;
     if (useBloom || useLensFlares)
     {
@@ -404,7 +434,7 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
     {
         PROFILE_GPU("Bloom");
         context->SetRenderTarget(bloomBuffer1->View(0, 0));
-        context->SetViewportAndScissors((float)w2, (float)h2);
+        context->SetViewportAndScissors((float)bloomWidth, (float)bloomHeight);
         context->BindSR(0, input->View());
         context->SetState(_psBloomBrightPass);
         context->DrawFullscreenTriangle();
@@ -413,8 +443,8 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
         // Progressive downsamples
         for (int32 mip = 1; mip < bloomMipCount; mip++)
         {
-            const int32 mipWidth = w2 >> mip;
-            const int32 mipHeight = h2 >> mip;
+            const int32 mipWidth = bloomWidth >> mip;
+            const int32 mipHeight = bloomHeight >> mip;
             auto rt = bloomBuffer1->View(0, mip);
             auto rtAction = GPUDrawPassAction::Store;
             GPUDrawPass drawPass(context, ToSpan(&rt, 1), ToSpan(&rtAction, 1));
@@ -434,8 +464,8 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
                 // If it's the first, copy the chain over
                 upscaleBuffer = bloomBuffer1;
             }
-            const int32 mipWidth = w2 >> mip;
-            const int32 mipHeight = h2 >> mip;
+            const int32 mipWidth = bloomWidth >> mip;
+            const int32 mipHeight = bloomHeight >> mip;
 
             data.BloomLayer = static_cast<float>(mip);
             context->UpdateCB(cb0, &data);
@@ -444,7 +474,7 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
             GPUDrawPass drawPass(context, ToSpan(&rt, 1), ToSpan(&rtAction, 1));
             context->SetViewportAndScissors((float)mipWidth, (float)mipHeight);
             context->BindSR(0, upscaleBuffer->View(0, mip + 1));
-            context->BindSR(1, bloomBuffer1->View(0, mip + 1));
+            context->BindSR(1, bloomBuffer1->View(0, mip));
             context->SetState(_psBloomDualFilterUpsample);
             context->DrawFullscreenTriangle();
             context->ResetRenderTarget();
@@ -453,7 +483,7 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
         // Set bloom output
         context->UnBindSR(0);
         context->UnBindSR(1);
-        context->BindSR(2, (bloomMipCount > 1 ? bloomBuffer2 : bloomBuffer1)->View(0, 0));
+        context->BindSR(2, bloomBuffer2->View(0, 0));
     }
     else
     {
@@ -474,11 +504,11 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
 
         // Render lens flares
         {
-            auto rt = bloomBuffer2->View(0, 1);
+            auto rt = bloomBuffer2->View(0, lensFlareMip);
             auto rtAction = GPUDrawPassAction::Store;
             GPUDrawPass drawPass(context, ToSpan(&rt, 1), ToSpan(&rtAction, 1));
             context->SetViewportAndScissors((float)w4, (float)h4);
-            context->BindSR(3, bloomBuffer1->View(0, 1)); // Use mip 1 of bloomBuffer1 as source
+            context->BindSR(3, bloomBuffer1->View(0, lensFlareMip));
             context->SetState(_psGenGhosts);
             context->DrawFullscreenTriangle();
             context->ResetRenderTarget();
@@ -494,13 +524,13 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
 
         // Gaussian blur H
         {
-            auto rt = bloomBuffer1->View(0, 1);
+            auto rt = bloomBuffer1->View(0, lensFlareMip);
             auto rtAction = GPUDrawPassAction::Store;
             GPUDrawPass drawPass(context, ToSpan(&rt, 1), ToSpan(&rtAction, 1));
             Platform::MemoryCopy(gbData.GaussianBlurCache, GaussianBlurCacheH, sizeof(GaussianBlurCacheH));
             context->UpdateCB(cb1, &gbData);
             context->BindCB(1, cb1);
-            context->BindSR(0, bloomBuffer2->View(0, 1));
+            context->BindSR(0, bloomBuffer2->View(0, lensFlareMip));
             context->SetState(_psBlurH);
             context->DrawFullscreenTriangle();
             context->ResetRenderTarget();
@@ -508,20 +538,20 @@ void PostProcessingPass::Render(RenderContext& renderContext, GPUTexture* input,
 
         // Gaussian blur V
         {
-            auto rt = bloomBuffer2->View(0, 1);
+            auto rt = bloomBuffer2->View(0, lensFlareMip);
             auto rtAction = GPUDrawPassAction::Store;
             GPUDrawPass drawPass(context, ToSpan(&rt, 1), ToSpan(&rtAction, 1));
             Platform::MemoryCopy(gbData.GaussianBlurCache, GaussianBlurCacheV, sizeof(GaussianBlurCacheV));
             context->UpdateCB(cb1, &gbData);
             context->BindCB(1, cb1);
-            context->BindSR(0, bloomBuffer1->View(0, 1));
+            context->BindSR(0, bloomBuffer1->View(0, lensFlareMip));
             context->SetState(_psBlurV);
             context->DrawFullscreenTriangle();
             context->ResetRenderTarget();
         }
 
         // Set lens flares output
-        context->BindSR(3, bloomBuffer2->View(0, 1));
+        context->BindSR(3, bloomBuffer2->View(0, lensFlareMip));
     }
     else
     {

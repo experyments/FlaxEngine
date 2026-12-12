@@ -2,6 +2,7 @@
 
 #include "VolumetricFogPass.h"
 #include "ShadowsPass.h"
+#include "PlanetCloudShadowMap.h"
 #include "Engine/Renderer/DrawCall.h"
 #include "Engine/Renderer/GBufferPass.h"
 #include "Engine/Renderer/GI/DynamicDiffuseGlobalIllumination.h"
@@ -57,6 +58,7 @@ GPU_CB_STRUCT(Data {
     Float4 RadialCameraPosition;
     Float4 RadialParameters;
     Float4 GridSliceParameters;
+    Float4 PreviousOriginOffset;
 
     Matrix PrevWorldToClip;
 
@@ -71,6 +73,9 @@ GPU_CB_STRUCT(Data {
     Float4 CloudSettings;
     Float4 CloudAlbedo;
     Float4 CloudAnimation;
+    PlanetCloudShadowMapData CloudShadow;
+    Float4 CloudNoiseOptions;
+    Float4 CloudNoiseFractal;
     });
 
 GPU_CB_STRUCT(PerLight {
@@ -282,11 +287,11 @@ bool VolumetricFogPass::Init(FrameCache& cache, RenderContext& renderContext, GP
         (float)Math::DivideAndRoundUp(height, cache.GridPixelSize),
         (float)cache.GridSizeZ);
     if (renderContext.Task->IsCameraCut ||
-        renderContext.View.IsOriginTeleport() ||
+        (renderContext.View.IsOriginTeleport() && renderContext.Buffers->LastFrameVolumetricFog + 1 != Engine::FrameCount) ||
         (renderContext.Buffers->VolumetricFog && renderContext.Buffers->VolumetricFog->Size3() != cache.GridSize) ||
         Engine::FrameCount - renderContext.Buffers->LastFrameVolumetricFog > 4)
     {
-        // Don't blend with history on camera cuts or teleport or resizes
+        // Don't blend with history on camera cuts, skipped origin shifts, or resizes.
         cache.HistoryWeight = 0.0f;
     }
 
@@ -304,11 +309,14 @@ bool VolumetricFogPass::Init(FrameCache& cache, RenderContext& renderContext, GP
     cache.Data.RadialCameraPosition = options.RadialCameraPosition;
     cache.Data.RadialParameters = options.RadialParameters;
     cache.Data.GridSliceParameters = GetGridSliceParameters(fogStart, fogData.MaxDistance, cache.GridSizeZ);
+    cache.Data.PreviousOriginOffset = Float4((Float3)(renderContext.View.Origin - renderContext.View.PrevOrigin), 0.0f);
     cache.Data.CloudCameraFromCenter = Float4(0, 0, 0, 0);
     cache.Data.CloudGeometry = Float4(0, 0, 0, 0);
     cache.Data.CloudSettings = Float4(0, 0, 0, 0);
     cache.Data.CloudAlbedo = Float4(0, 0, 0, 0);
     cache.Data.CloudAnimation = Float4(0, 0, 0, 0);
+    cache.Data.CloudNoiseOptions = Float4(4, 0.15f, 0.3f, 0);
+    cache.Data.CloudNoiseFractal = Float4(2.0f, 0.5f, 0.0f, 0.0f);
     const auto clouds = dynamic_cast<PlanetVolumetricClouds*>(renderContext.List->PlanetClouds);
     if (clouds && clouds->Coverage > 0.0f && clouds->Density > 0.0f && clouds->VolumetricFogContribution > 0.0f)
     {
@@ -323,7 +331,9 @@ bool VolumetricFogPass::Init(FrameCache& cache, RenderContext& renderContext, GP
             cache.Data.CloudGeometry = Float4(radius * 0.00001f, Math::Max(clouds->CloudBaseHeight, 0.0f) * 0.00001f, Math::Max(clouds->CloudThickness, 1.0f) * 0.00001f, Math::Max(clouds->CloudScale, 1.0f) * 0.00001f);
             const float noiseType = (float)Math::Clamp((int32)clouds->NoiseType, (int32)PlanetCloudNoiseType::Value, (int32)PlanetCloudNoiseType::Perlin);
             cache.Data.CloudSettings = Float4(Math::Saturate(clouds->Coverage), Math::Max(clouds->Density, 0.0f), Math::Max(clouds->VolumetricFogContribution, 0.0f), noiseType);
-            cache.Data.CloudAlbedo = Float4(clouds->CloudColor.ToFloat3() * clouds->CloudColor.A, 0.0f);
+            cache.Data.CloudNoiseOptions = clouds->GetCloudNoiseOptions();
+            cache.Data.CloudNoiseFractal = clouds->GetCloudNoiseFractal();
+            cache.Data.CloudAlbedo = Float4(clouds->CloudColor.ToFloat3() * clouds->CloudColor.A, clouds->CoarseCloudFogDensity ? 1.0f : 0.0f);
             Vector3 windDirection = clouds->CloudWindDirection;
             const double windLength = windDirection.Length();
             if (windLength > 0.0001)
@@ -488,6 +498,9 @@ void VolumetricFogPass::Render(RenderContext& renderContext)
 
     // Init directional light data
     Platform::MemoryClear(&cache.Data.DirectionalLight, sizeof(cache.Data.DirectionalLight));
+    Platform::MemoryClear(&cache.Data.CloudShadow, sizeof(cache.Data.CloudShadow));
+    const auto cloudShadow = renderContext.Buffers->FindCustomBuffer<PlanetCloudShadowMap>(TEXT("PlanetClouds.ShadowMap"), false);
+    GPUTexture* cloudShadowTexture = nullptr;
     if (renderContext.List->DirectionalLights.HasItems())
     {
         const int32 dirLightIndex = (int32)renderContext.List->DirectionalLights.Count() - 1;
@@ -498,6 +511,11 @@ void VolumetricFogPass::Render(RenderContext& renderContext)
             const bool useShadow = shadowMap && dirLight.CastVolumetricShadow && dirLight.HasShadow;
             dirLight.SetShaderData(cache.Data.DirectionalLight, useShadow);
             cache.Data.DirectionalLight.Color *= brightness;
+            if (cloudShadow && cloudShadow->Texture && cloudShadow->LastFrameUsed == Engine::FrameCount && cloudShadow->SunId == dirLight.ID)
+            {
+                cache.Data.CloudShadow = cloudShadow->Data;
+                cloudShadowTexture = cloudShadow->Texture;
+            }
         }
     }
 
@@ -701,6 +719,7 @@ void VolumetricFogPass::Render(RenderContext& renderContext)
         context->BindSR(3, localShadowedLightScattering);
         context->BindSR(4, shadowMap);
         context->BindSR(5, shadowsBuffer);
+        context->BindSR(9, cloudShadowTexture);
         int32 csIndex;
         if (useDDGI)
         {

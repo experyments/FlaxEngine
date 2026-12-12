@@ -24,6 +24,7 @@
 #include "./Flax/Lighting/VolumetricFog.hlsl"
 #include "./Flax/Lighting/ExponentialHeightFog.hlsl"
 #include "./Flax/Lighting/PlanetClouds.hlsl"
+#include "./Flax/Lighting/PlanetCloudShadowMap.hlsl"
 #include "./Flax/GI/DDGI.hlsl"
 
 struct SkyLightData
@@ -57,6 +58,7 @@ float4 FogParameters;
 float4 RadialCameraPosition;
 float4 RadialParameters;
 float4 GridSliceParameters;
+float4 PreviousOriginOffset;
 
 float4x4 PrevWorldToClip;
 
@@ -69,8 +71,11 @@ DDGIData DDGI;
 float4 CloudCameraFromCenter;
 float4 CloudGeometry;
 float4 CloudSettings;
-float4 CloudAlbedo;
+float4 CloudAlbedo; // Cloud albedo, optimized cloud rendering
 float4 CloudAnimation;
+PlanetCloudShadowMapData CloudShadow;
+float4 CloudNoiseOptions;
+float4 CloudNoiseFractal;
 META_CB_END
 
 META_CB_BEGIN(2, PerLight)
@@ -112,7 +117,7 @@ float3 GetCellPositionWS(uint3 gridCoordinate, float3 cellOffset)
 
 float3 GetVolumeUV(float3 worldPosition, float4x4 worldToClip)
 {
-	float4 ndcPosition = mul(float4(worldPosition, 1), worldToClip);
+	float4 ndcPosition = mul(float4(worldPosition + PreviousOriginOffset.xyz, 1), worldToClip);
 	ndcPosition.xy /= ndcPosition.w;
     ndcPosition.w = (ndcPosition.w - VolumetricFogRange.x) / VolumetricFogRange.y; // TODO: convert into MAD
 	return float3(ndcPosition.xy * float2(0.5f, -0.5f) + 0.5f, ndcPosition.w);
@@ -253,7 +258,8 @@ void CS_Initialize(uint3 DispatchThreadId : SV_DispatchThreadID)
 		float3 offset = (positionWS - GBuffer.ViewPos) * 0.00001f;
 		float3 camera = CloudCameraFromCenter.xyz;
 		float cloudAltitude = CloudAltitude(camera, length(camera), CloudCameraFromCenter.w, offset);
-		float cloudDensity = PlanetCloudDensity(camera + offset, cloudAltitude, CloudGeometry, CloudSettings.x, CloudSettings.y, (int)CloudSettings.w, CloudAnimation);
+		float2 detailWeight = CloudAlbedo.w > 0.5f ? float2(0, 0) : float2(1, 1);
+		float cloudDensity = PlanetCloudDensity(camera + offset, cloudAltitude, CloudGeometry, CloudSettings.x, CloudSettings.y, (int)CloudSettings.w, CloudNoiseOptions, CloudNoiseFractal.xy, CloudAnimation, detailWeight, 0.0f);
 		float cloudExtinction = cloudDensity * CloudSettings.z * 0.00001f;
 		float3 cloudScattering = saturate(CloudAlbedo.rgb) * cloudExtinction;
 		scattering += cloudScattering;
@@ -273,6 +279,7 @@ Texture3D<float4> LightScatteringHistory : register(t2);
 Texture3D<float4> LocalShadowedLightScattering : register(t3);
 Texture2D<float> ShadowMap : register(t4);
 Buffer<float4> ShadowsBuffer : register(t5);
+Texture2D PlanetCloudShadowTexture : register(t9);
 #if USE_DDGI
 Texture2D<snorm float4> ProbesData : register(t6);
 Texture2D<float4> ProbesDistance : register(t7);
@@ -311,6 +318,7 @@ void CS_LightScattering(uint3 DispatchThreadId : SV_DispatchThreadID)
 		// Directional light
         {
             float shadow = SampleDirectionalLightShadow(DirectionalLight, ShadowsBuffer, ShadowMap, positionWS, cameraVectorLength).SurfaceShadow;
+			shadow *= SamplePlanetCloudShadow(PlanetCloudShadowTexture, CloudShadow, cameraVector);
 			lightScattering += DirectionalLight.Color * (8 * shadow * GetPhase(PhaseG, dot(DirectionalLight.Direction, cameraVectorNormalized)));
 		}
 

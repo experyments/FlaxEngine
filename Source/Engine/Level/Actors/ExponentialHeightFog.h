@@ -187,6 +187,20 @@ public:
     API_FIELD(Attributes = "EditorOrder(10), DefaultValue(0.0f), Limit(0, 1, 0.01f), EditorDisplay(\"Radial Fog\")")
     float AtmosphereColorInfluence = 0.0f;
 
+    /// <summary>
+    /// Capture the atmosphere near the planet surface for fog coloring, rather than at the camera altitude.
+    /// This approximates illumination of lower-altitude fog when viewed from high above it.
+    /// Disable to retain camera-altitude sky coloring. Requires atmosphere color influence and an active planet sky.
+    /// </summary>
+    API_FIELD(Attributes = "EditorOrder(20), DefaultValue(true), EditorDisplay(\"Radial Fog\")")
+    bool AtmosphereColorFromSurface = true;
+
+    /// <summary>
+    /// Number of segments used to integrate radial height fog. Lower values reduce GPU cost but can reduce accuracy near the horizon or when viewed from space. Cloud-integrated fog uses its own sampling.
+    /// </summary>
+    API_FIELD(Attributes = "EditorOrder(30), DefaultValue(32), Limit(4, 64), EditorDisplay(\"Radial Fog\")")
+    int32 IntegrationSteps = 32;
+
     void Serialize(SerializeStream& stream, const void* otherObj) override;
     void Deserialize(DeserializeStream& stream, ISerializeModifier* modifier) override;
     void GetVolumetricFogOptions(const RenderView& view, VolumetricFogOptions& result) const override;

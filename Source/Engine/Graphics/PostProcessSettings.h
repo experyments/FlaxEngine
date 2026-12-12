@@ -86,6 +86,48 @@ API_ENUM() enum class EyeAdaptationMode
 };
 
 /// <summary>
+/// Bloom rendering styles.
+/// </summary>
+API_ENUM() enum class BloomMode
+{
+    /// <summary>
+    /// Standard soft bloom.
+    /// </summary>
+    Standard = 0,
+
+    /// <summary>
+    /// Horizontally stretched anamorphic bloom.
+    /// </summary>
+    Anamorphic = 1,
+
+    /// <summary>
+    /// Bloom with a sunstar streak pattern.
+    /// </summary>
+    Sunstar = 2,
+};
+
+/// <summary>
+/// Number of rays in the sunstar bloom pattern.
+/// </summary>
+API_ENUM() enum class BloomSunstarSpokes
+{
+    /// <summary>
+    /// Four rays.
+    /// </summary>
+    Four = 4,
+
+    /// <summary>
+    /// Five rays.
+    /// </summary>
+    Five = 5,
+
+    /// <summary>
+    /// Six rays.
+    /// </summary>
+    Six = 6,
+};
+
+/// <summary>
 /// Depth of field bokeh shape types.
 /// </summary>
 API_ENUM() enum class BokehShapeType
@@ -506,9 +548,59 @@ API_ENUM(Attributes="Flags") enum class BloomSettingsOverride : int32
     HighMix = 1 << 6,
 
     /// <summary>
+    /// Overrides <see cref="BloomSettings.Mode"/> property.
+    /// </summary>
+    Mode = 1 << 7,
+
+    /// <summary>
+    /// Overrides <see cref="BloomSettings.AnamorphicStretch"/> property.
+    /// </summary>
+    AnamorphicStretch = 1 << 8,
+
+    /// <summary>
+    /// Overrides <see cref="BloomSettings.SunstarIntensity"/> property.
+    /// </summary>
+    SunstarIntensity = 1 << 9,
+
+    /// <summary>
+    /// Overrides <see cref="BloomSettings.SunstarAngle"/> property.
+    /// </summary>
+    SunstarAngle = 1 << 10,
+
+    /// <summary>
+    /// Overrides <see cref="BloomSettings.Resolution"/> property.
+    /// </summary>
+    Resolution = 1 << 11,
+
+    /// <summary>
+    /// Overrides <see cref="BloomSettings.AnamorphicSpokeIntensity"/> property.
+    /// </summary>
+    AnamorphicSpokeIntensity = 1 << 12,
+
+    /// <summary>
+    /// Overrides <see cref="BloomSettings.SunstarSpokes"/> property.
+    /// </summary>
+    SunstarSpokes = 1 << 13,
+
+    /// <summary>
+    /// Overrides <see cref="BloomSettings.SunstarLength"/> property.
+    /// </summary>
+    SunstarLength = 1 << 14,
+
+    /// <summary>
+    /// Overrides <see cref="BloomSettings.StreakMipMix"/> property.
+    /// </summary>
+    StreakMipMix = 1 << 15,
+
+    /// <summary>
+    /// Overrides <see cref="BloomSettings.StreakChromaticAberration"/> property.
+    /// </summary>
+    StreakChromaticAberration = 1 << 16,
+
+    /// <summary>
     /// All properties.
     /// </summary>
-    All = Enabled | Intensity | Threshold | ThresholdKnee | Clamp | BaseMix | HighMix,
+    All = Enabled | Intensity | Threshold | ThresholdKnee | Clamp | BaseMix | HighMix | Mode | AnamorphicStretch | SunstarIntensity | SunstarAngle | Resolution | AnamorphicSpokeIntensity | SunstarSpokes | SunstarLength | StreakMipMix | StreakChromaticAberration,
 };
 
 /// <summary>
@@ -567,6 +659,66 @@ API_STRUCT() struct FLAXENGINE_API BloomSettings : ISerializable
     /// </summary>
     API_FIELD(Attributes="Limit(0, 1.0f, 0.01f), EditorOrder(6), PostProcessSetting((int)BloomSettingsOverride.HighMix)")
     float HighMix = 1.0f;
+
+    /// <summary>
+    /// Bloom rendering style.
+    /// </summary>
+    API_FIELD(Attributes="EditorOrder(7), PostProcessSetting((int)BloomSettingsOverride.Mode)")
+    BloomMode Mode = BloomMode::Standard;
+
+    /// <summary>
+    /// Horizontal stretch factor for anamorphic bloom.
+    /// </summary>
+    API_FIELD(Attributes="Limit(1.0f, 8.0f, 0.1f), EditorOrder(8), PostProcessSetting((int)BloomSettingsOverride.AnamorphicStretch)")
+    float AnamorphicStretch = 3.0f;
+
+    /// <summary>
+    /// Strength of the sunstar streaks.
+    /// </summary>
+    API_FIELD(Attributes="Limit(0, 1.0f, 0.01f), EditorOrder(10), PostProcessSetting((int)BloomSettingsOverride.SunstarIntensity)")
+    float SunstarIntensity = 0.5f;
+
+    /// <summary>
+    /// Rotation of the sunstar streaks in degrees.
+    /// </summary>
+    API_FIELD(Attributes="Limit(-90.0f, 90.0f, 1.0f), EditorOrder(11), PostProcessSetting((int)BloomSettingsOverride.SunstarAngle)")
+    float SunstarAngle = 0.0f;
+
+    /// <summary>
+    /// Resolution of the bloom buffers relative to the post-processing input. Full improves detail at a higher GPU and memory cost.
+    /// </summary>
+    API_FIELD(Attributes="EditorOrder(14), PostProcessSetting((int)BloomSettingsOverride.Resolution)")
+    ResolutionMode Resolution = ResolutionMode::Half;
+
+    /// <summary>
+    /// Strength of the diagonal anamorphic spokes relative to the horizontal streak. Zero produces only a horizontal streak.
+    /// </summary>
+    API_FIELD(Attributes="Limit(0, 1.0f, 0.01f), EditorOrder(9), PostProcessSetting((int)BloomSettingsOverride.AnamorphicSpokeIntensity)")
+    float AnamorphicSpokeIntensity = 0.35f;
+
+    /// <summary>
+    /// Number of evenly spaced rays in the sunstar bloom pattern.
+    /// </summary>
+    API_FIELD(Attributes="EditorOrder(12), PostProcessSetting((int)BloomSettingsOverride.SunstarSpokes)")
+    BloomSunstarSpokes SunstarSpokes = BloomSunstarSpokes::Four;
+
+    /// <summary>
+    /// Length of the sunstar streaks.
+    /// </summary>
+    API_FIELD(Attributes="Limit(1.0f, 8.0f, 0.1f), EditorOrder(13), PostProcessSetting((int)BloomSettingsOverride.SunstarLength)")
+    float SunstarLength = 3.0f;
+
+    /// <summary>
+    /// Blends soft bloom into the directional upsample for anamorphic and sunstar modes. Higher values produce wider, softer rays.
+    /// </summary>
+    API_FIELD(Attributes="Limit(0, 1.0f, 0.01f), EditorOrder(15), PostProcessSetting((int)BloomSettingsOverride.StreakMipMix)")
+    float StreakMipMix = 0.0f;
+
+    /// <summary>
+    /// Chromatic separation along anamorphic and sunstar streaks. Zero disables the effect.
+    /// </summary>
+    API_FIELD(Attributes="Limit(0, 1.0f, 0.01f), EditorOrder(16), PostProcessSetting((int)BloomSettingsOverride.StreakChromaticAberration)")
+    float StreakChromaticAberration = 0.0f;
 
 public:
     /// <summary>

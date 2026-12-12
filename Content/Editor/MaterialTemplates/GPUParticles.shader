@@ -26,8 +26,10 @@ float DeltaTime;
 float4 EffectRotation;
 float3 EffectScale;
 uint ParticleCounterOffset;
-float3 Dummy0;
+float3 OriginRebaseOffset;
 uint SpawnCount;
+float3 EffectWorldDirection;
+uint OriginRelative;
 @1META_CB_END
 
 // Particles data buffers
@@ -99,7 +101,12 @@ float2 GetParticleVec2(uint particleIndex, int offset)
 
 float3 GetParticleVec3(uint particleIndex, int offset)
 {
-	return asfloat(SrcParticlesData.Load3(particleIndex * PARTICLE_STRIDE + offset));
+	float3 value = asfloat(SrcParticlesData.Load3(particleIndex * PARTICLE_STRIDE + offset));
+#if PARTICLE_POSITION_OFFSET >= 0
+	if (offset == PARTICLE_POSITION_OFFSET && any(OriginRebaseOffset != 0.0f))
+		value += OriginRebaseOffset;
+#endif
+	return value;
 }
 
 float4 GetParticleVec4(uint particleIndex, int offset)

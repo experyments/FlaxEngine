@@ -25,6 +25,33 @@ class ParticleEffect;
 // The maximum amount of used asset references per graph node
 #define PARTICLE_EMITTER_MAX_ASSET_REFS_PER_NODE 8
 
+template<class NodeType>
+bool TryGetNormalizedEffectPosition(const GraphBox* output, bool& negated)
+{
+    if (!output || !output->Parent || output->ID != 1)
+        return false;
+    auto node = output->GetParent<NodeType>();
+    if (node->Type != GRAPH_NODE_MAKE_TYPE(3, 12))
+        return false;
+    auto input = node->TryGetBox(0);
+    if (!input || input->Connections.Count() != 1 || !input->Connections[0] || !input->Connections[0]->Parent)
+        return false;
+    const GraphBox* source = input->Connections[0];
+    node = source->GetParent<NodeType>();
+    negated = node->Type == GRAPH_NODE_MAKE_TYPE(3, 27);
+    if (negated)
+    {
+        if (source->ID != 1)
+            return false;
+        input = node->TryGetBox(0);
+        if (!input || input->Connections.Count() != 1 || !input->Connections[0] || !input->Connections[0]->Parent)
+            return false;
+        source = input->Connections[0];
+        node = source->GetParent<NodeType>();
+    }
+    return node->Type == GRAPH_NODE_MAKE_TYPE(14, 200) && source->ID == 0;
+}
+
 template<class Base>
 class ParticleEmitterGraphNode : public Base
 {

@@ -3,6 +3,8 @@
 #ifndef __PLANET_CLOUDS__
 #define __PLANET_CLOUDS__
 
+#include "./Flax/Lighting/PlanetCloudGeometry.hlsl"
+
 float CloudHash(float3 p)
 {
     p = frac(p * 0.1031f);
@@ -57,29 +59,111 @@ float CloudPerlinNoise(float3 p)
 
 float CloudNoise(float3 p, int noiseType)
 {
-    return noiseType == 1 ? CloudPerlinNoise(p) : CloudValueNoise(p);
+#if defined(PLANET_CLOUD_CACHED_NOISE_AVAILABLE)
+    BRANCH
+    if (CloudNoiseFractal.w > 0.5f)
+    {
+        float2 noise = PlanetCloudShapeNoise.SampleLevel(SamplerLinearWrap, p * (1.0f / 8.0f), 0);
+        return noiseType == 1 ? noise.y : noise.x;
+    }
+#endif
+    BRANCH
+    if (noiseType == 1)
+        return CloudPerlinNoise(p);
+    return CloudValueNoise(p);
 }
 
-float CloudAltitude(float3 camera, float cameraLength, float altitude, float3 offset)
+float PlanetCloudShapeOctaves(float3 p, float3 wind, float evolution, int noiseType, int noiseOctaves, float2 noiseFractal, float2 detailWeight, float footprint, float coverage, bool useDensityBounds)
 {
-    float3 end = camera + offset;
-    return altitude + dot(offset, camera + end) / max(cameraLength + length(end), 0.000001f);
+    detailWeight *= float2(noiseOctaves >= 3 ? 1.0f : 0.0f, noiseOctaves >= 4 ? 1.0f : 0.0f);
+    float lacunarity = noiseFractal.x;
+    float gain = noiseFractal.y;
+    float frequencyScale = lacunarity * 0.5f;
+    float amplitude2 = 0.4f * gain;
+    float amplitude3 = 0.2f * gain * gain;
+    float extraFrequency = 4.07f * frequencyScale * frequencyScale;
+    float extraAmplitude = amplitude3;
+    float shape = 0.0f;
+    LOOP
+    for (int octave = 0; octave < max(noiseOctaves, 4); octave++)
+    {
+        if (octave == 1 && noiseOctaves < 2)
+        {
+            shape += 0.2f;
+            continue;
+        }
+        if (octave == 2)
+        {
+            // Replace faded octaves by their midpoint to avoid shifting coverage.
+            shape += dot(1.0f - detailWeight, float2(amplitude2, amplitude3)) * 0.5f;
+            float threshold = 1.0f - coverage;
+            float remaining = dot(detailWeight, float2(amplitude2, amplitude3));
+            // Bound the geometric series of later centered octaves in either direction.
+            float extraBound = 0.5f * amplitude3 * gain * min((float)max(noiseOctaves - 4, 0), 1.0f / max(1.0f - gain, 0.00001f)) * detailWeight.y;
+            if (useDensityBounds && (shape + remaining + extraBound + 0.00001f < threshold || shape - extraBound > threshold + 0.25001f))
+                return shape;
+        }
+        float weight = octave < 2 ? 1.0f : (octave == 2 ? detailWeight.x : detailWeight.y);
+        if (weight <= 0.0f)
+        {
+            if (octave >= 3)
+                break;
+            continue;
+        }
+        if (octave >= 4)
+        {
+            extraFrequency *= lacunarity;
+            extraAmplitude *= gain;
+        }
+        float frequency = octave == 0 ? 0.25f : (octave == 1 ? 1.0f : (octave == 2 ? 2.03f * frequencyScale : (octave == 3 ? 4.07f * frequencyScale * frequencyScale : extraFrequency)));
+        float offset = octave == 0 ? 7.0f : (octave == 1 ? 0.0f : (octave == 2 ? 17.0f : (octave == 3 ? 37.0f : 37.0f + 19.0f * (octave - 3))));
+        float3 evolutionDirection = octave == 0 ? float3(0.13f, 0.07f, -0.11f) :
+            (octave == 1 ? float3(-0.09f, 0.16f, 0.05f) :
+                (octave == 2 ? float3(0.17f, -0.12f, 0.08f) :
+                    (octave == 3 ? float3(-0.14f, -0.06f, 0.19f) : ((octave & 1) == 0 ? float3(0.11f, -0.13f, 0.17f) : float3(-0.11f, 0.13f, -0.17f)))));
+        float amplitude = octave == 0 ? 0.35f : (octave == 1 ? 0.4f : (octave == 2 ? amplitude2 : (octave == 3 ? amplitude3 : extraAmplitude)));
+        float filterWeight = 1.0f - smoothstep(0.25f, 0.5f, footprint * frequency);
+        if (octave < 4)
+            shape += 0.5f * amplitude * weight * (1.0f - filterWeight);
+        if (filterWeight > 0.0f)
+        {
+            float noise = CloudNoise(p * frequency + offset + wind * frequency + evolution * evolutionDirection, noiseType);
+            float filteredAmplitude = amplitude * weight * filterWeight;
+            shape += noise * filteredAmplitude;
+            if (octave >= 4)
+                shape -= 0.5f * filteredAmplitude;
+        }
+    }
+    return shape;
 }
 
-float PlanetCloudDensity(float3 position, float altitude, float4 geometry, float coverage, float density, int noiseType, float4 animation)
+float PlanetCloudLayer(float h, float2 falloff)
+{
+    return smoothstep(0.0f, falloff.x, h) * (1.0f - smoothstep(1.0f - falloff.y, 1.0f, h));
+}
+
+float PlanetCloudHeightCoverage(float coverage, float layer, float erosion)
+{
+    return coverage - (1.0f - layer) * erosion;
+}
+
+float PlanetCloudDensityFromShape(float shape, float layer, float coverage, float density)
+{
+    return saturate((shape - (1.0f - coverage)) * 4.0f) * layer * density;
+}
+
+float PlanetCloudDensity(float3 position, float altitude, float4 geometry, float coverage, float density, int noiseType, float4 noiseOptions, float2 noiseFractal, float4 animation, float2 detailWeight, float footprint)
 {
     float h = (altitude - geometry.y) / geometry.z;
     if (h <= 0.0f || h >= 1.0f)
         return 0.0f;
-    float layer = smoothstep(0.0f, 0.15f, h) * (1.0f - smoothstep(0.7f, 1.0f, h));
+    float layer = PlanetCloudLayer(h, noiseOptions.yz);
+    coverage = PlanetCloudHeightCoverage(coverage, layer, noiseOptions.w);
     float3 p = position / geometry.w;
     float3 wind = animation.xyz;
     float evolution = animation.w;
-    float shape = CloudNoise(p * 0.25f + 7.0f + wind * 0.25f + evolution * float3(0.13f, 0.07f, -0.11f), noiseType) * 0.35f +
-        CloudNoise(p + wind + evolution * float3(-0.09f, 0.16f, 0.05f), noiseType) * 0.4f +
-        CloudNoise(p * 2.03f + 17.0f + wind * 2.03f + evolution * float3(0.17f, -0.12f, 0.08f), noiseType) * 0.2f +
-        CloudNoise(p * 4.07f + 37.0f + wind * 4.07f + evolution * float3(-0.14f, -0.06f, 0.19f), noiseType) * 0.05f;
-    return saturate((shape - (1.0f - coverage)) * 4.0f) * layer * density;
+    float shape = PlanetCloudShapeOctaves(p, wind, evolution, noiseType, (int)noiseOptions.x, noiseFractal, detailWeight, footprint / geometry.w, coverage, true);
+    return PlanetCloudDensityFromShape(shape, layer, coverage, density);
 }
 
 #endif

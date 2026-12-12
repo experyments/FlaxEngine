@@ -484,32 +484,14 @@ namespace FlaxEditor.Content
         /// <param name="rectangle">The thumbnail rectangle.</param>
         public void DrawThumbnail(ref Rectangle rectangle)
         {
-<<<<<<< HEAD
-            // Draw shadow
-            if (DrawShadow)
-            {
-                const float thumbnailInShadowSize = 50.0f;
-                var shadowRect = rectangle.MakeExpanded((DefaultThumbnailSize - thumbnailInShadowSize) * rectangle.Width / DefaultThumbnailSize * 1.3f);
-                if (!_shadowIcon.IsValid)
-                    _shadowIcon = Editor.Instance.Icons.AssetShadow128;
-                Render2D.DrawSprite(_shadowIcon, shadowRect);
-            }
-
-            // Draw thumbnail
-            if (_thumbnail.IsValid)
-                Render2D.DrawSprite(_thumbnail, rectangle, this is ContentFolder folder ? folder.IconColor : Color.White);
-            else
-                Render2D.FillRectangle(rectangle, Color.Black);
-=======
             DrawThumbnail(ref rectangle, DrawShadow);
->>>>>>> upstream/master
         }
 
         /// <summary>
         /// Draws the item thumbnail.
         /// </summary>
         /// <param name="rectangle">The thumbnail rectangle.</param>
-        /// /// <param name="shadow">Whether or not to draw the shadow. Overrides DrawShadow.</param>
+        /// <param name="shadow">Whether or not to draw the shadow. Overrides DrawShadow.</param>
         public virtual void DrawThumbnail(ref Rectangle rectangle, bool shadow)
         {
             // Draw shadow
@@ -523,15 +505,10 @@ namespace FlaxEditor.Content
             }
 
             // Draw thumbnail
-<<<<<<< HEAD
-            if (_thumbnail.IsValid)
-                Render2D.DrawSprite(_thumbnail, rectangle, this is ContentFolder folder ? folder.IconColor : Color.White);
-=======
             if (_thumbnailBrush != null)
                 _thumbnailBrush.Draw(rectangle, Color.White);
             else if (_thumbnail.IsValid)
                 Render2D.DrawSprite(_thumbnail, rectangle);
->>>>>>> upstream/master
             else
                 Render2D.FillRectangle(rectangle, Color.Black);
         }
