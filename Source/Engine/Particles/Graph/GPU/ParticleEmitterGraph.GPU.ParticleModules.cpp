@@ -838,6 +838,8 @@ void ParticleEmitterGPUGenerator::ProcessModule(Node* node)
         COLLISION_BEGIN();
         const Value surfaceThickness = GetValue(node->GetBox(5), 8).AsFloat();
         const auto sceneDepthTexture = findOrAddSceneTexture(MaterialSceneTextures::SceneDepth);
+        const auto sceneStencilTexture = findOrAddSceneTexture(MaterialSceneTextures::SceneStencil);
+        _includes.Add(TEXT("./Flax/Stencil.hlsl"));
         _writer.Write(
             TEXT(
                 "	{{\n"
@@ -856,7 +858,8 @@ void ParticleEmitterGPUGenerator::ProcessModule(Node* node)
                 "			float depth = {11}.Load(uint3(pixel, 0)).r;\n"
                 "			float linearDepth = ViewInfo.w / (depth - ViewInfo.z) * ViewFar;\n"
 
-                "			if (viewPos.z > linearDepth - {5} && viewPos.z < linearDepth + {5} + {10})\n"
+                "			bool isParticle = (STENCIL_BUFFER_LOAD({12}, pixel) & STENCIL_BUFFER_PARTICLE) != 0;\n" // Skip opaque particles drawn into the depth buffer
+                "			if (!isParticle && viewPos.z > linearDepth - {5} && viewPos.z < linearDepth + {5} + {10})\n"
                 "			{{\n"
 
                 "				float depth10 = {11}.Load(uint3(pixel + uint2(1, 0), 0)).r;\n"
@@ -882,8 +885,8 @@ void ParticleEmitterGPUGenerator::ProcessModule(Node* node)
             positionAttr.Value, velocityAttr.Value, ageAttr.Value, invert, sign,
             // 5-9
             radius.Value, roughness.Value, elasticity.Value, friction.Value, lifetimeLoss.Value,
-            // 10-11
-            surfaceThickness.Value, sceneDepthTexture.ShaderName
+            // 10-12
+            surfaceThickness.Value, sceneDepthTexture.ShaderName, sceneStencilTexture.ShaderName
         );
         break;
     }

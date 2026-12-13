@@ -10,7 +10,7 @@
 /// <summary>
 /// Current materials shader version.
 /// </summary>
-#define MATERIAL_GRAPH_VERSION 190
+#define MATERIAL_GRAPH_VERSION 192
 
 class Material;
 class GPUShader;

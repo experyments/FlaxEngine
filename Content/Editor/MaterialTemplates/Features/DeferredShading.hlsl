@@ -39,7 +39,7 @@ void PS_GBuffer(
 	clip(material.Mask - MATERIAL_MASK_THRESHOLD);
 #endif
 
-#if USE_LIGHTMAP
+#if USE_LIGHTMAP && !IS_PARTICLE
 	float3 diffuseColor = GetDiffuseColor(material.Color, material.Metalness);
 	float3 specularColor = GetSpecularColor(material.Color, material.Specular, material.Metalness);
 

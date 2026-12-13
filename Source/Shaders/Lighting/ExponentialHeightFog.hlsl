@@ -46,6 +46,14 @@ float GetRadialFogAltitude(float4 cameraFromCenter, float3 cameraToPosition)
     return GetRadialFogAltitude(cameraFromCenter, cameraToPosition, length(cameraFromCenter.xyz));
 }
 
+float GetRadialFogPlanetVisibility(float4 cameraFromCenter, float radius, float3 cameraToPosition, float3 directionToLight)
+{
+    float altitude = GetRadialFogAltitude(cameraFromCenter, cameraToPosition);
+    float b = dot(cameraFromCenter.xyz + cameraToPosition, directionToLight);
+    float c = altitude * (2.0f * radius + altitude);
+    return b < 0.0f && (altitude <= 0.0f || b * b > c) ? 0.0f : 1.0f;
+}
+
 float GetRadialFogSegmentIntegral(float density, float falloff, float altitude0, float altitude1, float segmentLength)
 {
     float exponent0 = clamp(-falloff * altitude0, -80.0f, 80.0f);
@@ -55,7 +63,6 @@ float GetRadialFogSegmentIntegral(float density, float falloff, float altitude0,
     return density * segmentLength * average;
 }
 
-#if PLANET_CLOUD_RADIAL_SHADOWS
 float GetRadialFogShadowSampleFraction(float falloff, float altitude0, float altitude1, float segmentIntegral)
 {
     // Sample at the median of the segment's attenuated scattering, not its geometric midpoint.
@@ -71,7 +78,6 @@ float GetRadialFogShadowSampleFraction(float falloff, float altitude0, float alt
         return saturate(log2(max(lerp(1.0f, exp2(delta), opticalFraction), 1e-30f)) / delta);
     return opticalFraction;
 }
-#endif
 
 float4 GetRadialExponentialHeightFog(ExponentialHeightFogData fog, float3 cameraToPos, float skipDistance, float sceneDistance)
 {
@@ -107,11 +113,11 @@ float4 GetRadialExponentialHeightFog(ExponentialHeightFogData fog, float3 camera
     float stepLength = (end - start) / steps;
     float integral = 0;
     float directionalIntegral = 0;
+    float shadowedDirectional = 0;
     bool directionalEnabled = fog.ApplyDirectionalInscattering > 0;
     float directionalThreshold = max(skipDistance, fog.StartDistance) + fog.DirectionalInscatteringStartDistance;
 #if PLANET_CLOUD_RADIAL_SHADOWS
     bool cloudShadows = directionalEnabled && PlanetCloudFogShadowsEnabled();
-    float shadowedDirectional = 0;
 #endif
     float cameraLength = length(fog.RadialCameraPosition.xyz);
     float previousAltitude = GetRadialFogAltitude(fog.RadialCameraPosition, direction * start, cameraLength);
@@ -134,15 +140,14 @@ float4 GetRadialExponentialHeightFog(ExponentialHeightFogData fog, float3 camera
                 directionalAltitude = lerp(previousAltitude, nextAltitude, fraction);
                 directionalSegment = GetRadialFogSegmentIntegral(fog.FogDensity, fog.FogHeightFalloff, directionalAltitude, nextAltitude, segmentEnd - directionalStart);
             }
+            float shadowFraction = GetRadialFogShadowSampleFraction(fog.FogHeightFalloff, directionalAltitude, nextAltitude, directionalSegment);
+            float3 shadowOffset = direction * lerp(directionalStart, segmentEnd, shadowFraction);
+            float visibility = GetRadialFogPlanetVisibility(fog.RadialCameraPosition, fog.RadialParameters.x, shadowOffset, fog.InscatteringLightDirection);
 #if PLANET_CLOUD_RADIAL_SHADOWS
-            if (cloudShadows)
-            {
-                float shadowFraction = GetRadialFogShadowSampleFraction(fog.FogHeightFalloff, directionalAltitude, nextAltitude, directionalSegment);
-                float shadowDistance = lerp(directionalStart, segmentEnd, shadowFraction);
-                float visibility = PlanetCloudFogVisibility(direction * shadowDistance);
-                shadowedDirectional += exp2(-directionalIntegral) * (1.0f - exp2(-directionalSegment)) * visibility;
-            }
+            if (cloudShadows && visibility > 0.0f)
+                visibility *= PlanetCloudFogVisibility(shadowOffset);
 #endif
+            shadowedDirectional += exp2(-directionalIntegral) * (1.0f - exp2(-directionalSegment)) * visibility;
             directionalIntegral += directionalSegment;
         }
         previousAltitude = nextAltitude;
@@ -151,12 +156,7 @@ float4 GetRadialExponentialHeightFog(ExponentialHeightFogData fog, float3 camera
     float3 directional = 0;
     if (directionalEnabled)
     {
-        float directionalScattering = 1.0f - saturate(exp2(-directionalIntegral));
-#if PLANET_CLOUD_RADIAL_SHADOWS
-        if (cloudShadows)
-            directionalScattering = shadowedDirectional;
-#endif
-        directional = fog.DirectionalInscatteringColor * pow(saturate(dot(direction, fog.InscatteringLightDirection)), fog.DirectionalInscatteringExponent) * fog.ApplyDirectionalInscattering * directionalScattering;
+        directional = fog.DirectionalInscatteringColor * pow(saturate(dot(direction, fog.InscatteringLightDirection)), fog.DirectionalInscatteringExponent) * fog.ApplyDirectionalInscattering * shadowedDirectional;
     }
     return float4(fog.FogInscatteringColor * (1.0f - transmittance) + directional, transmittance);
 }

@@ -7,6 +7,7 @@
 #include "Engine/Renderer/DrawCall.h"
 #include "Engine/Renderer/RenderList.h"
 #include "Engine/Graphics/RenderView.h"
+#include "Engine/Graphics/RenderBuffers.h"
 #include "Engine/Graphics/GPUContext.h"
 #include "Engine/Graphics/GPUDevice.h"
 #include "Engine/Graphics/GPULimits.h"
@@ -51,9 +52,11 @@ void ParticleMaterialShader::Bind(BindParameters& params)
     int32 srv = 2;
 
     // Setup features
-    if (EnumHasAnyFlags(_info.FeaturesFlags, MaterialFeaturesFlags::GlobalIllumination))
+    const bool opaque = _info.BlendMode == MaterialBlendMode::Opaque;
+    if (!opaque && EnumHasAnyFlags(_info.FeaturesFlags, MaterialFeaturesFlags::GlobalIllumination))
         GlobalIlluminationFeature::Bind(params, cb, srv);
-    ForwardShadingFeature::Bind(params, cb, srv);
+    if (!opaque || _info.ShadingModel == MaterialShadingModel::CustomLit)
+        ForwardShadingFeature::Bind(params, cb, srv);
 
     // Setup parameters
     MaterialParameter::BindMeta bindMeta;
@@ -61,8 +64,8 @@ void ParticleMaterialShader::Bind(BindParameters& params)
     bindMeta.Constants = cb;
     bindMeta.Input = nullptr;
     bindMeta.Buffers = params.RenderContext.Buffers;
-    bindMeta.CanSampleDepth = GPUDevice::Instance->Limits.HasReadOnlyDepth;
-    bindMeta.CanSampleGBuffer = true;
+    bindMeta.CanSampleDepth = !opaque && GPUDevice::Instance->Limits.HasReadOnlyDepth;
+    bindMeta.CanSampleGBuffer = !opaque;
     MaterialParams::Bind(params.ParamsLink, bindMeta);
 
     // Setup particles data
@@ -165,6 +168,8 @@ void ParticleMaterialShader::Bind(BindParameters& params)
 
     // Bind pipeline
     context->SetState(state);
+    if (view.Pass == DrawPass::GBuffer)
+        context->SetStencilRef(drawCall.StencilValue | STENCIL_BUFFER_PARTICLE);
 }
 
 void ParticleMaterialShader::Unload()
@@ -180,10 +185,16 @@ void ParticleMaterialShader::Unload()
 
 bool ParticleMaterialShader::Load()
 {
-    _drawModes = DrawPass::Depth | DrawPass::Forward | DrawPass::Wireframe;
+    const bool opaque = _info.BlendMode == MaterialBlendMode::Opaque;
+    _drawModes = DrawPass::Depth | DrawPass::Wireframe | (opaque ? DrawPass::GBuffer : DrawPass::Forward);
     auto psDesc = GPUPipelineState::Description::Default;
-    psDesc.DepthEnable = EnumHasNoneFlags(_info.FeaturesFlags, MaterialFeaturesFlags::DisableDepthTest);
     psDesc.DepthWriteEnable = EnumHasNoneFlags(_info.FeaturesFlags, MaterialFeaturesFlags::DisableDepthWrite);
+    if (EnumHasAnyFlags(_info.FeaturesFlags, MaterialFeaturesFlags::DisableDepthTest))
+    {
+        psDesc.DepthFunc = ComparisonFunc::Always;
+        if (!opaque || !psDesc.DepthWriteEnable)
+            psDesc.DepthEnable = false;
+    }
     psDesc.Wireframe = EnumHasAnyFlags(_info.FeaturesFlags, MaterialFeaturesFlags::Wireframe);
     psDesc.CullMode = _info.CullMode;
 
@@ -228,23 +239,37 @@ bool ParticleMaterialShader::Load()
         INIT_CACHE(Distortion);
     }
 
-    // Forward Pass
-    psDesc.PS = _shader->GetPS("PS_Forward");
-    psDesc.DepthWriteEnable = false;
-    psDesc.BlendMode = BlendingMode::AlphaBlend;
-    switch (_info.BlendMode)
+    if (opaque)
     {
-    case MaterialBlendMode::Transparent:
-        psDesc.BlendMode = BlendingMode::AlphaBlend;
-        break;
-    case MaterialBlendMode::Additive:
-        psDesc.BlendMode = BlendingMode::Additive;
-        break;
-    case MaterialBlendMode::Multiply:
-        psDesc.BlendMode = BlendingMode::Multiply;
-        break;
+        // GBuffer Pass
+        psDesc.PS = _shader->GetPS("PS_GBuffer");
+        psDesc.DepthWriteEnable = EnumHasNoneFlags(_info.FeaturesFlags, MaterialFeaturesFlags::DisableDepthWrite);
+        psDesc.BlendMode = BlendingMode::Opaque;
+        psDesc.StencilEnable = true;
+        psDesc.StencilReadMask = 0;
+        psDesc.StencilPassOp = StencilOperation::Replace;
+        INIT_CACHE(Default);
     }
-    INIT_CACHE(Default);
+    else
+    {
+        // Forward Pass
+        psDesc.PS = _shader->GetPS("PS_Forward");
+        psDesc.DepthWriteEnable = false;
+        psDesc.BlendMode = BlendingMode::AlphaBlend;
+        switch (_info.BlendMode)
+        {
+        case MaterialBlendMode::Transparent:
+            psDesc.BlendMode = BlendingMode::AlphaBlend;
+            break;
+        case MaterialBlendMode::Additive:
+            psDesc.BlendMode = BlendingMode::Additive;
+            break;
+        case MaterialBlendMode::Multiply:
+            psDesc.BlendMode = BlendingMode::Multiply;
+            break;
+        }
+        INIT_CACHE(Default);
+    }
 
     // Depth Pass
     psDesc = GPUPipelineState::Description::Default;

@@ -1,6 +1,7 @@
 // Copyright (c) Wojciech Figat. All rights reserved.
 
 #include "AmbientOcclusionPass.h"
+#include "AmbientOcclusionDepth.h"
 #include "Engine/Renderer/RenderList.h"
 #include "Engine/Renderer/GBufferPass.h"
 #include "Engine/Content/Assets/Shader.h"
@@ -281,6 +282,17 @@ void AmbientOcclusionPass::Render(RenderContext& renderContext)
     GPUTextureView* depthBufferApply = _depthBounds ? renderContext.Buffers->DepthBuffer->ViewReadOnlyDepth() : nullptr;
 
     // Request temporary buffers
+    PixelFormat depthFormat = AmbientOcclusionDepth::SelectFormat(renderContext.View.Near, renderContext.View.Far);
+    if (depthFormat == PixelFormat::R32_Float &&
+        !EnumHasAllFlags(device->GetFormatFeatures(depthFormat).Support, FormatSupport::Texture2D | FormatSupport::RenderTarget | FormatSupport::ShaderSample))
+    {
+        if (!_warnedDepthPrecision)
+        {
+            LOG(Warning, "High-precision ambient occlusion depth is unsupported; falling back to 16-bit depth, which may cause banding with a large far plane.");
+            _warnedDepthPrecision = true;
+        }
+        depthFormat = PixelFormat::R16_Float;
+    }
     GPUTexture* m_halfDepths[4] = {};
     GPUTexture* m_pingPongHalfResultA;
     GPUTexture* m_pingPongHalfResultB;
@@ -292,9 +304,9 @@ void AmbientOcclusionPass::Render(RenderContext& renderContext)
             if (settings.SkipHalfPixels && (i == 1 || i == 2))
                 continue;
 #if SSAO_DEPTH_MIPS_ENABLE_AT_QUALITY_PRESET < 99
-            tempDesc = GPUTextureDescription::New2D(m_halfSizeX, m_halfSizeY, 0, SSAO_DEPTH_FORMAT, GPUTextureFlags::ShaderResource | GPUTextureFlags::RenderTarget | GPUTextureFlags::PerMipViews);
+            tempDesc = GPUTextureDescription::New2D(m_halfSizeX, m_halfSizeY, 0, depthFormat, GPUTextureFlags::ShaderResource | GPUTextureFlags::RenderTarget | GPUTextureFlags::PerMipViews);
 #else
-            tempDesc = GPUTextureDescription::New2D(m_halfSizeX, m_halfSizeY, SSAO_DEPTH_FORMAT, GPUTextureFlags::ShaderResource | GPUTextureFlags::RenderTarget);
+            tempDesc = GPUTextureDescription::New2D(m_halfSizeX, m_halfSizeY, depthFormat, GPUTextureFlags::ShaderResource | GPUTextureFlags::RenderTarget);
 #endif
             m_halfDepths[i] = RenderTargetPool::Get(tempDesc);
             RENDER_TARGET_POOL_SET_NAME(m_halfDepths[i], "SSAO.HalfDepth");

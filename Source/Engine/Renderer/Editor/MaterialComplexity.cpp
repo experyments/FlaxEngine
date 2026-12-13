@@ -199,6 +199,8 @@ void MaterialComplexityMaterialShader::DebugOverrideDrawCallsMaterial(DrawCall& 
         break;
     case MaterialDomain::Particle:
         wrapperIndex = 3;
+        if (isReady[wrapperIndex] && EnumHasNoneFlags(_wrappers[wrapperIndex].GetDrawModes(), drawCall.Material->GetDrawModes() & (DrawPass::GBuffer | DrawPass::Forward)))
+            return;
         break;
     case MaterialDomain::Decal:
         wrapperIndex = 4;

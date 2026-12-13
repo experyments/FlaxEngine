@@ -4,6 +4,7 @@
 #include "Engine/Graphics/GPUDevice.h"
 #include "Engine/Graphics/Materials/IMaterial.h"
 #include "Engine/Graphics/RenderContext.h"
+#include "Engine/Renderer/Lighting/AmbientOcclusionDepth.h"
 #include "Engine/Renderer/RenderList.h"
 #include <ThirdParty/catch2/catch.hpp>
 
@@ -25,6 +26,15 @@ namespace
             return true;
         }
     };
+}
+
+TEST_CASE("Ambient occlusion depth format preserves near-plane precision")
+{
+    CHECK(AmbientOcclusionDepth::SelectFormat(10.0f, 40000.0f) == PixelFormat::R16_Float);
+    CHECK(AmbientOcclusionDepth::SelectFormat(10.0f, 163840.0f) == PixelFormat::R16_Float);
+    CHECK(AmbientOcclusionDepth::SelectFormat(10.0f, 163841.0f) == PixelFormat::R32_Float);
+    CHECK(AmbientOcclusionDepth::SelectFormat(10.0f, 10000000.0f) == PixelFormat::R32_Float);
+    CHECK(AmbientOcclusionDepth::SelectFormat(1.0f, 80000.0f) == PixelFormat::R32_Float);
 }
 
 TEST_CASE("Render list preserves large foliage batch offsets")

@@ -99,6 +99,21 @@ namespace FlaxEditor.Surface.Archetypes
                 Size = CalculateNodeSize(nodeArch.Size.X, nodeArch.Size.Y);
             }
 
+            /// <inheritdoc />
+            public override void OnLoading(SurfaceNodeActions action)
+            {
+                int drawModesIndex = Archetype.TypeID == 400 ? 3 : (Archetype.TypeID == 403 ? 4 : (Archetype.TypeID == 404 ? 6 : -1));
+                if (drawModesIndex >= 0 && Values.Length == drawModesIndex + 1)
+                {
+                    var drawModes = (DrawPass)(int)Values[drawModesIndex];
+                    if ((drawModes & DrawPass.Forward) != 0)
+                        Values[drawModesIndex] = (int)(drawModes | DrawPass.GBuffer);
+                    Array.Resize(ref Values, Values.Length + 1);
+                    Values[drawModesIndex + 1] = true;
+                }
+                base.OnLoading(action);
+            }
+
             private void OnEnabledStateChanged(CheckBox control)
             {
                 ModuleEnabled = control.State == CheckBoxState.Checked;
@@ -1474,14 +1489,15 @@ namespace FlaxEditor.Surface.Archetypes
                 Create = CreateParticleModuleNode,
                 Title = "Sprite Rendering",
                 Description = "Draws quad-shaped sprite for every particle",
-                Flags = DefaultModuleFlags,
+                Flags = DefaultModuleFlags | NodeFlags.VariableValuesSize,
                 Size = new Float2(200, 100),
                 DefaultValues = new object[]
                 {
                     true,
                     (int)ModuleType.Render,
                     Guid.Empty, // Material
-                    (int)(DrawPass.Forward | DrawPass.Distortion), // Draw Modes
+                    (int)(DrawPass.GBuffer | DrawPass.Forward | DrawPass.Distortion), // Draw Modes
+                    true, // Explicit draw modes
                 },
                 Elements = new[]
                 {
@@ -1545,7 +1561,7 @@ namespace FlaxEditor.Surface.Archetypes
                 Create = CreateParticleModuleNode,
                 Title = "Model Rendering",
                 Description = "Draws model for every particle",
-                Flags = DefaultModuleFlags,
+                Flags = DefaultModuleFlags | NodeFlags.VariableValuesSize,
                 Size = new Float2(200, 180),
                 DefaultValues = new object[]
                 {
@@ -1553,7 +1569,8 @@ namespace FlaxEditor.Surface.Archetypes
                     (int)ModuleType.Render,
                     Guid.Empty, // Model
                     Guid.Empty, // Material
-                    (int)(DrawPass.Forward | DrawPass.Distortion), // Draw Modes
+                    (int)(DrawPass.GBuffer | DrawPass.Forward | DrawPass.Distortion), // Draw Modes
+                    true, // Explicit draw modes
                 },
                 Elements = new[]
                 {
@@ -1576,7 +1593,7 @@ namespace FlaxEditor.Surface.Archetypes
                 Create = CreateParticleModuleNode,
                 Title = "Ribbon Rendering",
                 Description = "Draws a ribbon connecting all particles in order by particle age.",
-                Flags = DefaultModuleFlags,
+                Flags = DefaultModuleFlags | NodeFlags.VariableValuesSize,
                 Size = new Float2(200, 170),
                 DefaultValues = new object[]
                 {
@@ -1586,7 +1603,8 @@ namespace FlaxEditor.Surface.Archetypes
                     0.0f, // UV Tiling Distance
                     Float2.One, // UV Scale
                     Float2.Zero, // UV Offset
-                    (int)(DrawPass.Forward | DrawPass.Distortion), // Draw Modes
+                    (int)(DrawPass.GBuffer | DrawPass.Forward | DrawPass.Distortion), // Draw Modes
+                    true, // Explicit draw modes
                 },
                 Elements = new[]
                 {

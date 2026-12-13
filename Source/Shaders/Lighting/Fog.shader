@@ -664,12 +664,11 @@ void AdvanceIntegratedCloudFogSegment(inout IntegratedCloudFogState state, Expon
 			directionalAltitude = lerp(altitude0, altitude1, fraction);
 			segmentDepth = GetRadialFogSegmentIntegral(fog.FogDensity, fog.FogHeightFalloff, directionalAltitude, altitude1, endWorld - directionalStart);
 		}
-		float visibility = 1.0f;
-		if (PlanetCloudFogShadowsEnabled())
-		{
-			float shadowFraction = GetRadialFogShadowSampleFraction(fog.FogHeightFalloff, directionalAltitude, altitude1, segmentDepth);
-			visibility = PlanetCloudFogVisibility(direction * lerp(directionalStart, endWorld, shadowFraction));
-		}
+		float shadowFraction = GetRadialFogShadowSampleFraction(fog.FogHeightFalloff, directionalAltitude, altitude1, segmentDepth);
+		float3 shadowOffset = direction * lerp(directionalStart, endWorld, shadowFraction);
+		float visibility = GetRadialFogPlanetVisibility(fog.RadialCameraPosition, fog.RadialParameters.x, shadowOffset, fog.InscatteringLightDirection);
+		if (PlanetCloudFogShadowsEnabled() && visibility > 0.0f)
+			visibility *= PlanetCloudFogVisibility(shadowOffset);
 		float scattering = exp2(-state.DirectionalDepth) * (1.0f - exp2(-segmentDepth));
 		state.Radiance += fog.DirectionalInscatteringColor * (scattering * visibility);
 		state.DirectionalDepth += segmentDepth;

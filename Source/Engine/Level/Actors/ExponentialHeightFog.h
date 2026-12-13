@@ -167,6 +167,7 @@ protected:
 
 /// <summary>
 /// Exponential fog whose height is measured from a spherical planet surface centered on this actor.
+/// The planet sphere blocks directional fog lighting; ambient and local lights are unaffected.
 /// </summary>
 API_CLASS(Attributes = "ActorContextMenu(\"New/Visuals/Lighting & PostFX/Radial Exponential Height Fog\"), ActorToolbox(\"Visuals\")")
 class FLAXENGINE_API RadialExponentialHeightFog : public ExponentialHeightFog

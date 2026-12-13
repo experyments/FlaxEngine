@@ -239,7 +239,8 @@ bool RenderBuffers::Init(int32 width, int32 height)
 #if REVERSE_Z
     // Floating-point depth preserves reversed-Z precision near the far plane.
     // Retain stencil and the existing fallback if this format is unsupported.
-    if (GPUDevice::Instance->GetRendererType() == RendererType::DirectX11 &&
+    const auto rendererType = GPUDevice::Instance->GetRendererType();
+    if ((rendererType == RendererType::DirectX11 || rendererType == RendererType::DirectX12) &&
         EnumHasAllFlags(GPUDevice::Instance->GetFormatFeatures(PixelFormat::D32_Float_S8X24_UInt).Support, FormatSupport::DepthStencil | FormatSupport::Texture2D))
         desc.Format = PixelFormat::D32_Float_S8X24_UInt;
 #endif

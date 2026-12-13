@@ -23,10 +23,11 @@
 // [2] | Object Layer
 // [3] | Object Layer
 // [4] | Object Layer
-// [5] | <unsued>
+// [5] | Opaque particles (ignored by GPU particles depth collision)
 // [6] | <unsued>
 // [7] | <unsued>
 #define STENCIL_BUFFER_OBJECT_LAYER(value) uint8(value & 0x1f)
+#define STENCIL_BUFFER_PARTICLE 0x20
 
 class Actor;
 class SceneRendering;

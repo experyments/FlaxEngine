@@ -28,6 +28,7 @@ private:
                 return &Depth;
             case DrawPass::Distortion:
                 return &Distortion;
+            case DrawPass::GBuffer:
             case DrawPass::Forward:
                 return &Default;
 #if GPU_ENABLE_DEVELOPMENT

@@ -235,11 +235,14 @@ bool MaterialGenerator::Generate(WriteStream& source, MaterialInfo& materialInfo
         ADD_FEATURE(DeferredShadingFeature);
         break;
     case MaterialDomain::Particle:
+        if (isOpaque)
+            ADD_FEATURE(DeferredShadingFeature);
         if (!isOpaque && (materialInfo.FeaturesFlags & MaterialFeaturesFlags::DisableDistortion) == MaterialFeaturesFlags::None)
             ADD_FEATURE(DistortionFeature);
         if (!isOpaque && EnumHasAnyFlags(materialInfo.FeaturesFlags, MaterialFeaturesFlags::GlobalIllumination))
             ADD_FEATURE(GlobalIlluminationFeature);
-        ADD_FEATURE(ForwardShadingFeature);
+        if (!isOpaque || materialInfo.ShadingModel == MaterialShadingModel::CustomLit)
+            ADD_FEATURE(ForwardShadingFeature);
         break;
     case MaterialDomain::Deformable:
         if (materialInfo.TessellationMode != TessellationMethod::None)

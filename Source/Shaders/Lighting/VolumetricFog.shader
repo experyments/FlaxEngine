@@ -316,9 +316,11 @@ void CS_LightScattering(uint3 DispatchThreadId : SV_DispatchThreadID)
 		float3 cameraVectorNormalized = cameraVector / cameraVectorLength;
 
 		// Directional light
-        {
-            float shadow = SampleDirectionalLightShadow(DirectionalLight, ShadowsBuffer, ShadowMap, positionWS, cameraVectorLength).SurfaceShadow;
+		{
+			float shadow = SampleDirectionalLightShadow(DirectionalLight, ShadowsBuffer, ShadowMap, positionWS, cameraVectorLength).SurfaceShadow;
 			shadow *= SamplePlanetCloudShadow(PlanetCloudShadowTexture, CloudShadow, cameraVector);
+			if (RadialParameters.y > 0.0f)
+				shadow *= GetRadialFogPlanetVisibility(RadialCameraPosition, RadialParameters.x, cameraVector, DirectionalLight.Direction);
 			lightScattering += DirectionalLight.Color * (8 * shadow * GetPhase(PhaseG, dot(DirectionalLight.Direction, cameraVectorNormalized)));
 		}
 

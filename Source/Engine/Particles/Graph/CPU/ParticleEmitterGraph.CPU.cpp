@@ -374,6 +374,15 @@ bool ParticleEmitterGraphCPU::Load(ReadStream* stream, bool loadMeta)
         const auto module = RenderModules[i];
         module->SortedIndicesOffset = lastSortModuleSortedIndicesOffset;
 
+        // Older render modules enabled Forward before opaque particles had a GBuffer pass.
+        const int32 drawModesIndex = module->TypeID == 400 ? 3 : (module->TypeID == 403 ? 4 : (module->TypeID == 404 ? 6 : -1));
+        if (drawModesIndex >= 0 && module->Values.Count() == drawModesIndex + 1)
+        {
+            const auto drawModes = (DrawPass)module->Values[drawModesIndex].AsInt;
+            if (EnumHasAnyFlags(drawModes, DrawPass::Forward))
+                module->Values[drawModesIndex] = (int32)(drawModes | DrawPass::GBuffer);
+        }
+
         if (module->TypeID == 402 && (ParticleSortMode)module->Values[2].AsInt != ParticleSortMode::None)
         {
             // Allocate sorted indices buffer space for sorting modules
